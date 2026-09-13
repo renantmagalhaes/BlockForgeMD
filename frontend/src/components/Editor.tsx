@@ -2345,9 +2345,6 @@ const IframeViewerComponent = (
   useEffect(() => {
     setEmbedStatus("checking");
     if (!src) return;
-    const API_BASE = import.meta.env.DEV
-      ? "http://localhost:8080"
-      : "";
     let cancelled = false;
     fetch(
       `${API_BASE}/api/embed-check?url=${encodeURIComponent(src)}`
@@ -3053,10 +3050,6 @@ const MindMapEmbedComponent = (
             ?.replace(".mindmap.md", "")
         : "Mind Map"
     );
-  const API_BASE = import.meta.env.DEV
-    ? "http://localhost:8080"
-    : "";
-
   useEffect(() => {
     if (
       !filePath ||
@@ -3206,9 +3199,6 @@ const BookmarkComponent = (
     if (title) return; // Already fetched and stored
 
     setLoading(true);
-    const API_BASE = import.meta.env.DEV
-      ? "http://localhost:8080"
-      : "";
     fetch(
       `${API_BASE}/api/link-preview?url=${encodeURIComponent(url)}`
     )
@@ -3650,9 +3640,25 @@ interface HistoryVersion {
   size: number;
 }
 
-const API_BASE = import.meta.env.DEV
-  ? "http://localhost:8080"
-  : "";
+// Relative, in dev too: vite proxies /api and /auth to the backend (see
+// vite.config.ts), so requests stay same-origin. The old dev-only absolute
+// http://localhost:8080 base made every Editor API call cross-origin, and the
+// backend answers with `Access-Control-Allow-Origin: *`, which the browser
+// refuses to combine with cookie credentials — so history, backlinks,
+// settings, uploads and rollback all silently failed under `npm run dev`.
+// App.tsx and Kanban.tsx already use "" for exactly this reason.
+const API_BASE = "";
+
+// The floating text-selection bubble is intentionally disabled: the top
+// editor toolbar is the sole formatting surface, so the bubble could only
+// compete with it and cover the table controls. Flip this to re-enable both
+// its positioning effect and its render.
+const BUBBLE_MENU_ENABLED = false;
+
+// Rendered size of the right-click menu (w-44 = 176px, ~3 rows + separator),
+// used to keep it inside the viewport when clicking near an edge.
+const CONTEXT_MENU_W = 176;
+const CONTEXT_MENU_H = 132;
 
 const getCommandIcon = (
   id: string,
@@ -4753,6 +4759,338 @@ const AutoPair = Extension.create({
   }
 });
 
+// Extracted from an IIFE that used to live inline in the Page Attributes
+// panel's JSX and call useState/useRef/useEffect directly. That panel renders
+// conditionally (`frontMatter && onUpdateFrontMatter && ...`), and the Editor
+// also early-returns a loading placeholder while `editor` is null — so those
+// hooks appeared and disappeared between renders of the *same* component,
+// which is exactly the "Rendered fewer hooks than expected" crash that takes
+// the whole editor down. As a real component it mounts and unmounts normally
+// and its hooks are always in the same order.
+const AssigneeField: React.FC<{
+  value: string;
+  onUpdateFrontMatter: (
+    updates: Record<string, any>
+  ) => void;
+}> = ({
+  value: assigneeVal,
+  onUpdateFrontMatter
+}) => {
+  const [
+    assigneeUsers,
+    setAssigneeUsers
+  ] = useState<
+    string[]
+  >([]);
+  const [
+    assigneeOpen,
+    setAssigneeOpen
+  ] =
+    useState(
+      false
+    );
+  const [
+    assigneeHighlight,
+    setAssigneeHighlight
+  ] = useState(0);
+  const assigneeRef =
+    useRef<HTMLDivElement>(
+      null
+    );
+  useEffect(() => {
+    fetch(
+      "/api/users",
+      {
+        credentials:
+          "include"
+      }
+    )
+      .then(
+        (r) =>
+          r.json()
+      )
+      .then(
+        (d) =>
+          setAssigneeUsers(
+            (
+              d.users ??
+              []
+            ).map(
+              (
+                u: any
+              ) =>
+                u.username
+            )
+          )
+      )
+      .catch(
+        () => {}
+      );
+  }, []);
+
+  useEffect(() => {
+    if (
+      !assigneeOpen
+    )
+      return;
+    function onClickOutside(
+      e: MouseEvent
+    ) {
+      if (
+        assigneeRef.current &&
+        !assigneeRef.current.contains(
+          e.target as Element
+        )
+      ) {
+        setAssigneeOpen(
+          false
+        );
+      }
+    }
+    document.addEventListener(
+      "mousedown",
+      onClickOutside
+    );
+    return () =>
+      document.removeEventListener(
+        "mousedown",
+        onClickOutside
+      );
+  }, [
+    assigneeOpen
+  ]);
+
+  // Includes an exact (case-insensitive) match too —
+  // excluding it here used to be what made typing a
+  // full, already-valid username (not just a prefix)
+  // show "No matching users" instead of confirming
+  // the match, since it was the only possible result.
+  const assigneeList =
+    assigneeVal === ""
+      ? assigneeUsers
+      : assigneeUsers.filter(
+          (u) =>
+            u
+              .toLowerCase()
+              .includes(
+                assigneeVal.toLowerCase()
+              )
+        );
+
+  // Re-clamp (not reset to 0) whenever the visible
+  // list changes, so highlight doesn't jump back to
+  // the top while arrowing/typing.
+  useEffect(() => {
+    setAssigneeHighlight(
+      (h) =>
+        assigneeList.length ===
+        0
+          ? 0
+          : Math.min(
+              h,
+              assigneeList.length -
+                1
+            )
+    );
+  }, [
+    assigneeList.length,
+    assigneeVal
+  ]);
+
+  return (
+    <div
+      className="flex items-center gap-3"
+      ref={
+        assigneeRef
+      }
+    >
+      <span className="w-20 text-slate-500 font-medium flex items-center gap-1.5 shrink-0">
+        <User
+          size={
+            12
+          }
+        />
+        Assignee
+      </span>
+      <div className="flex-1 relative">
+        <input
+          type="text"
+          value={
+            assigneeVal
+          }
+          placeholder="Assignee name..."
+          onFocus={() =>
+            setAssigneeOpen(
+              true
+            )
+          }
+          onChange={(
+            e
+          ) => {
+            onUpdateFrontMatter(
+              {
+                assignee:
+                  e
+                    .target
+                    .value
+              }
+            );
+            setAssigneeOpen(
+              true
+            );
+          }}
+          onKeyDown={(
+            e
+          ) => {
+            if (
+              e.key ===
+              "Escape"
+            ) {
+              setAssigneeOpen(
+                false
+              );
+              (
+                e.target as HTMLInputElement
+              ).blur();
+              return;
+            }
+            if (
+              e.key ===
+              "Enter"
+            ) {
+              // Confirms whatever's typed (a
+              // highlighted suggestion if the
+              // dropdown is open, otherwise the
+              // free-typed value as-is) and blurs —
+              // without this, Enter used to do
+              // nothing when there was no exact
+              // suggestion highlighted, leaving the
+              // field focused and editable, which
+              // read as "nothing happened".
+              e.preventDefault();
+              const picked =
+                assigneeOpen
+                  ? assigneeList[
+                      assigneeHighlight
+                    ]
+                  : undefined;
+              if (
+                picked
+              ) {
+                onUpdateFrontMatter(
+                  {
+                    assignee:
+                      picked
+                  }
+                );
+              }
+              setAssigneeOpen(
+                false
+              );
+              (
+                e.target as HTMLInputElement
+              ).blur();
+              return;
+            }
+            if (
+              !assigneeOpen ||
+              assigneeList.length ===
+                0
+            )
+              return;
+            if (
+              e.key ===
+              "ArrowDown"
+            ) {
+              e.preventDefault();
+              setAssigneeHighlight(
+                (
+                  h
+                ) =>
+                  Math.min(
+                    h +
+                      1,
+                    assigneeList.length -
+                      1
+                  )
+              );
+            } else if (
+              e.key ===
+              "ArrowUp"
+            ) {
+              e.preventDefault();
+              setAssigneeHighlight(
+                (
+                  h
+                ) =>
+                  Math.max(
+                    h -
+                      1,
+                    0
+                  )
+              );
+            }
+          }}
+          className="w-full bg-transparent hover:bg-slate-800/40 focus:bg-slate-900 border border-transparent focus:border-slate-800 rounded px-2.5 py-1 text-slate-200 outline-none transition"
+        />
+        {assigneeOpen &&
+          assigneeUsers.length >
+            0 && (
+            <div className="absolute top-full left-0 right-0 mt-1 bg-[#1c2330] border border-slate-700 rounded-lg shadow-xl z-50 overflow-hidden">
+              {assigneeList.map(
+                (
+                  u,
+                  i
+                ) => (
+                  <button
+                    key={
+                      u
+                    }
+                    type="button"
+                    onMouseEnter={() =>
+                      setAssigneeHighlight(
+                        i
+                      )
+                    }
+                    onMouseDown={(
+                      e
+                    ) => {
+                      e.preventDefault();
+                      onUpdateFrontMatter(
+                        {
+                          assignee:
+                            u
+                        }
+                      );
+                      setAssigneeOpen(
+                        false
+                      );
+                    }}
+                    className={`w-full text-left px-3 py-2 text-xs transition ${i === assigneeHighlight ? "bg-slate-700 text-slate-100" : u === assigneeVal ? "text-indigo-400 bg-indigo-500/10" : "text-slate-300 hover:bg-slate-700"}`}
+                  >
+                    {
+                      u
+                    }
+                  </button>
+                )
+              )}
+              {assigneeVal !==
+                "" &&
+                assigneeList.length ===
+                  0 && (
+                  <div className="px-3 py-2 text-xs text-slate-500 italic">
+                    No
+                    matching
+                    users
+                  </div>
+                )}
+            </div>
+          )}
+      </div>
+    </div>
+  );
+};
+
 // ─── CalendarPopover ────────────────────────────────────────────────────────
 // A custom month-grid date picker, styled like this app's other floating
 // menus (dark card, violet accent). Native <input type="date"> desktop
@@ -5241,15 +5579,63 @@ export const Editor: React.FC<
   );
 
   // Drag handle block menu
-  const dragHandleEl =
-    useRef<HTMLDivElement>(
-      document.createElement("div")
-    );
   const dragNodeRef = useRef<{
     node: any;
     editor: any;
     pos: number;
   } | null>(null);
+  // The block menu opener lives in a ref so the handle element (built outside
+  // React, below) always calls the current one.
+  const openBlockMenuRef = useRef<
+    () => void
+  >(() => {});
+  openBlockMenuRef.current = () => {
+    const data = dragNodeRef.current;
+    if (!data || !data.editor) return;
+    const domEl = data.editor.view.nodeDOM(
+      data.pos
+    );
+    if (!(domEl instanceof HTMLElement))
+      return;
+    const rect =
+      domEl.getBoundingClientRect();
+    setBlockMenu({
+      open: true,
+      coords: {
+        top: rect.top,
+        left: rect.left - 8
+      },
+      pos: data.pos,
+      submenu: null
+    });
+  };
+
+  // A *fresh* element every time the extension asks for one, rather than a
+  // single shared node held in a ref. DragHandle calls render() once per
+  // editor instance and wraps the result in its own container, which it
+  // removes again on destroy — so when two instances existed at once (React
+  // StrictMode's mount/unmount/remount in development, or any useEditor
+  // re-creation) they both received the same node, and the first one's
+  // teardown took it away from the second. The result was no drag handle at
+  // all: hovering a block did nothing, permanently. Each instance owning its
+  // own element makes that impossible.
+  const createDragHandleEl = () => {
+    const el =
+      document.createElement("div");
+    el.className = "bf-drag-handle";
+    el.innerHTML = `<svg width="10" height="16" viewBox="0 0 10 16" fill="currentColor" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <circle cx="3" cy="3.5"  r="1.3"/>
+      <circle cx="7" cy="3.5"  r="1.3"/>
+      <circle cx="3" cy="8"    r="1.3"/>
+      <circle cx="7" cy="8"    r="1.3"/>
+      <circle cx="3" cy="12.5" r="1.3"/>
+      <circle cx="7" cy="12.5" r="1.3"/>
+    </svg>`;
+    el.addEventListener("click", () =>
+      openBlockMenuRef.current()
+    );
+    return el;
+  };
   const [blockMenu, setBlockMenu] =
     useState<{
       open: boolean;
@@ -5851,8 +6237,7 @@ export const Editor: React.FC<
         }
       }),
       DragHandle.configure({
-        render: () =>
-          dragHandleEl.current,
+        render: createDragHandleEl,
         onNodeChange: (data: any) => {
           dragNodeRef.current = data;
         },
@@ -6229,12 +6614,21 @@ export const Editor: React.FC<
             }
             if (event.key === "Enter") {
               event.preventDefault();
-              executeCommand(
+              // Clamp rather than index blind: the highlighted index is
+              // synced to a ref in an effect, so between a keystroke that
+              // shrinks the filtered list and that effect running it can
+              // still point past the end — and `undefined.id` throwing here
+              // happens *inside* ProseMirror's keydown handler, which takes
+              // the whole editor down with it.
+              const cmd =
                 filtered[
-                  selectedIndexRef
-                    .current
-                ].id
-              );
+                  Math.min(
+                    selectedIndexRef.current,
+                    filtered.length - 1
+                  )
+                ];
+              if (cmd)
+                executeCommand(cmd.id);
               return true;
             }
             if (
@@ -6277,12 +6671,15 @@ export const Editor: React.FC<
             }
             if (event.key === "Enter") {
               event.preventDefault();
-              executeMention(
+              const file =
                 filtered[
-                  mentionSelectedIndexRef
-                    .current
-                ]
-              );
+                  Math.min(
+                    mentionSelectedIndexRef.current,
+                    filtered.length - 1
+                  )
+                ];
+              if (file)
+                executeMention(file);
               return true;
             }
             if (
@@ -6325,12 +6722,15 @@ export const Editor: React.FC<
             }
             if (event.key === "Enter") {
               event.preventDefault();
-              executeEmoji(
+              const emoji =
                 filtered[
-                  emojiSelectedIndexRef
-                    .current
-                ].char
-              );
+                  Math.min(
+                    emojiSelectedIndexRef.current,
+                    filtered.length - 1
+                  )
+                ];
+              if (emoji)
+                executeEmoji(emoji.char);
               return true;
             }
             if (
@@ -6691,7 +7091,20 @@ export const Editor: React.FC<
   useEffect(() => {
     if (!editor) return;
 
-    const handleMove = (e: MouseEvent) => {
+    // Coalesced into one animation frame. This runs on every pointer move
+    // anywhere in the window, and its body measures every row and every cell
+    // of every table in the document — each getBoundingClientRect() forcing a
+    // synchronous layout. Unthrottled, that was enough to stall the main
+    // thread while the mouse was moving, which is what made clicks near
+    // tables feel like they were being dropped.
+    let moveFrame: number | null = null;
+    let pendingEvent: MouseEvent | null = null;
+
+    const measure = () => {
+      moveFrame = null;
+      const e = pendingEvent;
+      pendingEvent = null;
+      if (!e) return;
       // Left button held = the user is drag-selecting cells/text, not
       // looking to manage rows/columns — don't clutter that with gutters.
       if (e.buttons & 1) {
@@ -6699,11 +7112,36 @@ export const Editor: React.FC<
         return;
       }
       const dom = editor.view.dom;
-      const tables = Array.from(dom.querySelectorAll("table")) as HTMLElement[];
       const x = e.clientX;
       const y = e.clientY;
 
+      // Cheap reject first: if the pointer isn't even within the editor's
+      // own box (plus the gutter margin), no table can be under it, so skip
+      // the per-row/per-cell measuring entirely.
+      const domRect = dom.getBoundingClientRect();
+      if (
+        x < domRect.left - TABLE_GUTTER_SIZE ||
+        x > domRect.right + TABLE_GUTTER_SIZE ||
+        y < domRect.top - TABLE_GUTTER_SIZE ||
+        y > domRect.bottom + TABLE_GUTTER_SIZE
+      ) {
+        setTableGutter(null);
+        return;
+      }
+
+      const tables = Array.from(dom.querySelectorAll("table")) as HTMLElement[];
+
       for (const tableEl of tables) {
+        // Same idea per table: one rect to reject, and only then the full
+        // row/column measure.
+        const outer = tableEl.getBoundingClientRect();
+        if (
+          x < outer.left - TABLE_GUTTER_SIZE ||
+          x > outer.right + TABLE_GUTTER_SIZE ||
+          y < outer.top - TABLE_GUTTER_SIZE ||
+          y > outer.bottom + TABLE_GUTTER_SIZE
+        )
+          continue;
         const { tableRect, rows, cols } = computeTableLayout(tableEl);
         const inRowGutter =
           x >= tableRect.left - TABLE_GUTTER_SIZE &&
@@ -6750,6 +7188,12 @@ export const Editor: React.FC<
       setTableGutter(null);
     };
 
+    const handleMove = (e: MouseEvent) => {
+      pendingEvent = e;
+      if (moveFrame === null)
+        moveFrame = requestAnimationFrame(measure);
+    };
+
     // Typing shouldn't leave stale gutters/menus lingering over the table.
     const handleKeydown = () => {
       setTableGutter(null);
@@ -6757,17 +7201,68 @@ export const Editor: React.FC<
     };
     const handleScrollOrResize = () => setTableGutter(null);
 
-    window.addEventListener("mousemove", handleMove);
+    window.addEventListener("mousemove", handleMove, { passive: true });
     editor.view.dom.addEventListener("keydown", handleKeydown);
     window.addEventListener("scroll", handleScrollOrResize, true);
     window.addEventListener("resize", handleScrollOrResize);
     return () => {
+      if (moveFrame !== null)
+        cancelAnimationFrame(moveFrame);
       window.removeEventListener("mousemove", handleMove);
       editor.view.dom.removeEventListener("keydown", handleKeydown);
       window.removeEventListener("scroll", handleScrollOrResize, true);
       window.removeEventListener("resize", handleScrollOrResize);
     };
   }, [editor]);
+
+  // Every caret-anchored popup (slash / mention / emoji) placed itself with
+  // its own copy of the same "flip up if there's no room below, clamp to the
+  // right edge" arithmetic. One helper instead, so a fix to the geometry
+  // applies to all of them — and so the scroll-follow effect below can reuse
+  // the exact same maths rather than drifting from it. Returns null when the
+  // position can't be measured (e.g. the caret is no longer in the document).
+  const caretPopupCoords = (
+    menuW: number,
+    menuH: number
+  ): { top: number; left: number } | null => {
+    if (!editor) return null;
+    try {
+      const coords =
+        editor.view.coordsAtPos(
+          editor.state.selection.from
+        );
+      const flipUp =
+        window.innerHeight -
+          coords.bottom <
+        menuH;
+      return {
+        top: flipUp
+          ? Math.max(
+              4,
+              coords.top - menuH - 4
+            )
+          : coords.bottom + 8,
+        left: Math.max(
+          8,
+          Math.min(
+            coords.left,
+            window.innerWidth - menuW - 8
+          )
+        )
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  // Sizes used for that placement, kept next to each other so they stay in
+  // step with the popups' actual Tailwind widths.
+  const SLASH_MENU_W = 264; // w-64 (256px) + border
+  const SLASH_MENU_H = 300; // max-h-72 (288px) + header
+  const MENTION_MENU_W = 328; // w-80 (320px) + border
+  const MENTION_MENU_H = 300;
+  const EMOJI_MENU_W = 360;
+  const EMOJI_MENU_H = 460; // EmojiPicker default height
 
   // Watch for text patterns (e.g. typing / or @)
   useEffect(() => {
@@ -6810,32 +7305,13 @@ export const Editor: React.FC<
         setSelectedIndex(0);
         setMentionActive(false);
         setEmojiActive(false);
-        try {
-          const coords =
-            editor.view.coordsAtPos(
-              selection.from
-            );
-          const menuH = 300; // max-h-72 (288px) + header
-          const menuW = 264; // w-64 (256px) + border
-          const flipUp =
-            window.innerHeight -
-              coords.bottom <
-            menuH;
-          setCommandCoords({
-            top: flipUp
-              ? Math.max(
-                  4,
-                  coords.top - menuH - 4
-                )
-              : coords.bottom + 8,
-            left: Math.min(
-              coords.left,
-              window.innerWidth -
-                menuW -
-                8
-            )
-          });
-        } catch (e) {}
+        {
+          const c = caretPopupCoords(
+            SLASH_MENU_W,
+            SLASH_MENU_H
+          );
+          if (c) setCommandCoords(c);
+        }
       } else if (mentionMatch) {
         setMentionActive(true);
         setMentionQuery(
@@ -6844,32 +7320,13 @@ export const Editor: React.FC<
         setMentionSelectedIndex(0);
         setCommandActive(false);
         setEmojiActive(false);
-        try {
-          const coords =
-            editor.view.coordsAtPos(
-              selection.from
-            );
-          const menuH = 300;
-          const menuW = 328; // w-80 (320px) + border
-          const flipUp =
-            window.innerHeight -
-              coords.bottom <
-            menuH;
-          setMentionCoords({
-            top: flipUp
-              ? Math.max(
-                  4,
-                  coords.top - menuH - 4
-                )
-              : coords.bottom + 8,
-            left: Math.min(
-              coords.left,
-              window.innerWidth -
-                menuW -
-                8
-            )
-          });
-        } catch (e) {}
+        {
+          const c = caretPopupCoords(
+            MENTION_MENU_W,
+            MENTION_MENU_H
+          );
+          if (c) setMentionCoords(c);
+        }
       } else if (
         emojiMatch &&
         (emojiWasJustTyped ||
@@ -6890,32 +7347,13 @@ export const Editor: React.FC<
         setCommandActive(false);
         setMentionActive(false);
         setEmojiSelectedIndex(0);
-        try {
-          const coords =
-            editor.view.coordsAtPos(
-              selection.from
-            );
-          const menuH = 460; // EmojiPicker default height
-          const menuW = 360;
-          const flipUp =
-            window.innerHeight -
-              coords.bottom <
-            menuH;
-          setEmojiCoords({
-            top: flipUp
-              ? Math.max(
-                  4,
-                  coords.top - menuH - 4
-                )
-              : coords.bottom + 8,
-            left: Math.min(
-              coords.left,
-              window.innerWidth -
-                menuW -
-                8
-            )
-          });
-        } catch (e) {}
+        {
+          const c = caretPopupCoords(
+            EMOJI_MENU_W,
+            EMOJI_MENU_H
+          );
+          if (c) setEmojiCoords(c);
+        }
       } else {
         setCommandActive(false);
         setMentionActive(false);
@@ -6951,42 +7389,143 @@ export const Editor: React.FC<
       return;
     const el = commandListRef.current;
     if (!el) return;
-    try {
-      const coords =
-        editor.view.coordsAtPos(
-          editor.state.selection.from
-        );
-      const rect =
-        el.getBoundingClientRect();
-      const flipUp =
-        window.innerHeight -
-          coords.bottom <
-        rect.height;
-      setCommandCoords({
-        top: flipUp
-          ? Math.max(
-              4,
-              coords.top -
-                rect.height -
-                4
-            )
-          : coords.bottom + 8,
-        left: Math.min(
-          coords.left,
-          window.innerWidth -
-            rect.width -
-            8
-        )
-      });
-    } catch (e) {}
+    const rect =
+      el.getBoundingClientRect();
+    const c = caretPopupCoords(
+      rect.width,
+      rect.height
+    );
+    if (c) setCommandCoords(c);
   }, [
     commandActive,
     commandQuery,
     editor
   ]);
 
-  // Bubble menu: show a floating toolbar above selected text
+  // Keep the caret-anchored popups glued to the caret while the page moves
+  // under them. They're position:fixed at coordinates measured once, from
+  // coordsAtPos — so scrolling the document (including ProseMirror's own
+  // scroll-the-caret-into-view when typing near the bottom of the viewport)
+  // used to leave them stranded mid-screen, pointing at nothing. `true` for
+  // the capture phase because the document scrolls in an inner overflow
+  // container, and scroll events from those don't bubble to window.
   useEffect(() => {
+    if (!editor) return;
+    if (
+      !commandActive &&
+      !mentionActive &&
+      !emojiActive
+    )
+      return;
+
+    let frame: number | null = null;
+    const reposition = () => {
+      frame = null;
+      if (commandActive) {
+        const el = commandListRef.current;
+        const rect =
+          el?.getBoundingClientRect();
+        const c = caretPopupCoords(
+          rect?.width || SLASH_MENU_W,
+          rect?.height || SLASH_MENU_H
+        );
+        if (c) setCommandCoords(c);
+      }
+      if (mentionActive) {
+        const c = caretPopupCoords(
+          MENTION_MENU_W,
+          MENTION_MENU_H
+        );
+        if (c) setMentionCoords(c);
+      }
+      if (emojiActive) {
+        const c = caretPopupCoords(
+          EMOJI_MENU_W,
+          EMOJI_MENU_H
+        );
+        if (c) setEmojiCoords(c);
+      }
+    };
+    const onScrollOrResize = () => {
+      if (frame === null)
+        frame = requestAnimationFrame(
+          reposition
+        );
+    };
+
+    window.addEventListener(
+      "scroll",
+      onScrollOrResize,
+      true
+    );
+    window.addEventListener(
+      "resize",
+      onScrollOrResize
+    );
+    return () => {
+      if (frame !== null)
+        cancelAnimationFrame(frame);
+      window.removeEventListener(
+        "scroll",
+        onScrollOrResize,
+        true
+      );
+      window.removeEventListener(
+        "resize",
+        onScrollOrResize
+      );
+    };
+  }, [
+    editor,
+    commandActive,
+    mentionActive,
+    emojiActive
+  ]);
+
+  // The link-paste chooser is a transient prompt anchored to where the URL
+  // landed, with nothing typed into it to lose — so it closes on scroll (the
+  // same way the table gutters do) rather than floating over unrelated
+  // content. The math and /date popovers deliberately do NOT do this: they
+  // hold text the user is in the middle of typing, and throwing that away on
+  // a stray trackpad scroll would be worse than a popover that has drifted
+  // from its anchor. Both still commit against their stored position, and
+  // both already close on Escape / Cancel.
+  useEffect(() => {
+    if (!pasteInfo) return;
+    const dismiss = () =>
+      setPasteInfo(null);
+    // Armed on a short delay, like the click-outside handler above: pasting
+    // can make ProseMirror scroll the new caret position into view, and that
+    // scroll would otherwise close the chooser in the same breath as opening
+    // it.
+    const t = setTimeout(() => {
+      window.addEventListener(
+        "scroll",
+        dismiss,
+        true
+      );
+    }, 150);
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener(
+        "scroll",
+        dismiss,
+        true
+      );
+    };
+  }, [pasteInfo]);
+
+  // Bubble menu: show a floating toolbar above selected text.
+  // Currently off (BUBBLE_MENU_ENABLED) — the top toolbar is the sole
+  // formatting surface. The render below was already gated behind a literal
+  // `false &&`, but this effect kept running regardless: it subscribed to
+  // selectionUpdate *and* update, and on every single keystroke did a
+  // getBoundingClientRect(), two setState calls and a requestAnimationFrame
+  // re-measure — each one re-rendering this (very large) component to paint
+  // nothing at all. That was pure typing latency. Gate both off the same
+  // constant so re-enabling the bubble is a one-line change.
+  useEffect(() => {
+    if (!BUBBLE_MENU_ENABLED) return;
     if (!editor) return;
 
     let blurTimer: ReturnType<
@@ -7216,53 +7755,6 @@ export const Editor: React.FC<
     fetchBacklinks();
   }, [backlinksOpen, fetchBacklinks]);
 
-  // Drag handle click handler (extension manages DOM placement; we just add click listener)
-  useEffect(() => {
-    const el = dragHandleEl.current;
-    el.className = "bf-drag-handle";
-    el.innerHTML = `<svg width="10" height="16" viewBox="0 0 10 16" fill="currentColor" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-      <circle cx="3" cy="3.5"  r="1.3"/>
-      <circle cx="7" cy="3.5"  r="1.3"/>
-      <circle cx="3" cy="8"    r="1.3"/>
-      <circle cx="7" cy="8"    r="1.3"/>
-      <circle cx="3" cy="12.5" r="1.3"/>
-      <circle cx="7" cy="12.5" r="1.3"/>
-    </svg>`;
-    const onClick = () => {
-      const data = dragNodeRef.current;
-      if (!data || !data.editor) return;
-      const domEl =
-        data.editor.view.nodeDOM(
-          data.pos
-        );
-      if (
-        domEl instanceof HTMLElement
-      ) {
-        const rect =
-          domEl.getBoundingClientRect();
-        setBlockMenu({
-          open: true,
-          coords: {
-            top: rect.top,
-            left: rect.left - 8
-          },
-          pos: data.pos,
-          submenu: null
-        });
-      }
-    };
-    el.addEventListener(
-      "click",
-      onClick
-    );
-    return () => {
-      el.removeEventListener(
-        "click",
-        onClick
-      );
-    };
-  }, []);
-
   // Close block menu and context menu on outside click / Escape
   useEffect(() => {
     if (
@@ -7292,6 +7784,14 @@ export const Editor: React.FC<
         setContextMenu(null);
       }
     };
+    // Both menus are pinned to screen coordinates captured at open time (the
+    // block's rect / the click point), so once the page scrolls they point at
+    // whatever happens to be underneath them now — and their actions still
+    // target the original document position. Close them instead.
+    const onScroll = () => {
+      setBlockMenu(null);
+      setContextMenu(null);
+    };
     document.addEventListener(
       "mousedown",
       close
@@ -7299,6 +7799,11 @@ export const Editor: React.FC<
     document.addEventListener(
       "keydown",
       onKey
+    );
+    window.addEventListener(
+      "scroll",
+      onScroll,
+      true
     );
     return () => {
       document.removeEventListener(
@@ -7309,19 +7814,34 @@ export const Editor: React.FC<
         "keydown",
         onKey
       );
+      window.removeEventListener(
+        "scroll",
+        onScroll,
+        true
+      );
     };
   }, [
     blockMenu?.open,
     contextMenu?.open
   ]);
 
-  // Link preview: hover over internal [[page]] links
+  // Link preview: hover over internal [[page]] links.
+  // Bound to this editor's own view.dom rather than
+  // document.querySelector(".ProseMirror"), which returns whichever
+  // ProseMirror happens to be first in the document — with a Kanban card's
+  // embedded Editor open alongside the document Editor, that is not
+  // necessarily this one, so the handler silently attached to the wrong
+  // editor (or to an element that had already been unmounted).
   useEffect(() => {
-    const editorEl =
-      document.querySelector(
-        ".ProseMirror"
-      );
-    if (!editorEl || !editor) return;
+    if (!editor) return;
+    const editorEl = editor.view.dom;
+    // Which anchor the pointer is currently over. mouseover/mouseout both
+    // bubble from every descendant, so moving the pointer *within* one link
+    // used to fire clear → re-arm on each step and keep resetting the 400ms
+    // timer, which meant a preview often never appeared at all unless the
+    // pointer was held perfectly still.
+    let hoveredAnchor: HTMLAnchorElement | null =
+      null;
     const onOver = (e: Event) => {
       const target = (e as MouseEvent)
         .target as HTMLElement;
@@ -7329,9 +7849,13 @@ export const Editor: React.FC<
         "a"
       ) as HTMLAnchorElement | null;
       if (!anchor) {
+        hoveredAnchor = null;
         clearPreview();
         return;
       }
+      if (anchor === hoveredAnchor)
+        return;
+      hoveredAnchor = anchor;
       const href =
         anchor.getAttribute("href");
       if (
@@ -7416,13 +7940,29 @@ export const Editor: React.FC<
         );
       setLinkPreview(null);
     };
+    // Only clear when the pointer genuinely leaves the tracked anchor, not
+    // when it crosses between that anchor's own child nodes.
+    const onOut = (e: Event) => {
+      // `Node` here is tiptap's Node class (imported at the top of this
+      // file), not the DOM one — reach for the DOM interface explicitly.
+      const to = (e as MouseEvent)
+        .relatedTarget;
+      if (
+        hoveredAnchor &&
+        to instanceof globalThis.Node &&
+        hoveredAnchor.contains(to)
+      )
+        return;
+      hoveredAnchor = null;
+      clearPreview();
+    };
     editorEl.addEventListener(
       "mouseover",
       onOver
     );
     editorEl.addEventListener(
       "mouseout",
-      clearPreview
+      onOut
     );
     return () => {
       editorEl.removeEventListener(
@@ -7431,18 +7971,21 @@ export const Editor: React.FC<
       );
       editorEl.removeEventListener(
         "mouseout",
-        clearPreview
+        onOut
       );
+      if (linkPreviewTimer.current)
+        clearTimeout(
+          linkPreviewTimer.current
+        );
     };
   }, [editor]);
 
-  // Right-click context menu on editor
+  // Right-click context menu on editor. Bound to this editor's own view.dom —
+  // see the link-preview effect above for why querySelector(".ProseMirror")
+  // could attach to a different editor entirely.
   useEffect(() => {
-    const editorEl =
-      document.querySelector(
-        ".ProseMirror"
-      );
-    if (!editorEl || !editor) return;
+    if (!editor) return;
+    const editorEl = editor.view.dom;
     const onContextMenu = (
       e: Event
     ) => {
@@ -8525,12 +9068,17 @@ export const Editor: React.FC<
     const queryLength =
       commandQuery.length + 1;
 
+    // Clamped at 0: an unclamped negative `from` makes ProseMirror throw
+    // ("Position out of range") and abort mid-command, which left the "/"
+    // and the typed query sitting in the document with nothing inserted.
     editor
       .chain()
       .focus()
       .deleteRange({
-        from:
-          selection.from - queryLength,
+        from: Math.max(
+          0,
+          selection.from - queryLength
+        ),
         to: selection.from
       })
       .run();
@@ -9131,8 +9679,10 @@ export const Editor: React.FC<
       .chain()
       .focus()
       .deleteRange({
-        from:
-          selection.from - queryLength,
+        from: Math.max(
+          0,
+          selection.from - queryLength
+        ),
         to: selection.from
       })
       .insertContent(emojiChar)
@@ -9198,8 +9748,10 @@ export const Editor: React.FC<
       .chain()
       .focus()
       .deleteRange({
-        from:
-          selection.from - queryLength,
+        from: Math.max(
+          0,
+          selection.from - queryLength
+        ),
         to: selection.from
       })
       .run();
@@ -9319,6 +9871,92 @@ export const Editor: React.FC<
         (t) => t !== tagToRemove
       )
     });
+  };
+
+  // ── Right-click context menu helpers ──────────────────────────────────────
+  // navigator.clipboard only exists in a secure context. That covers
+  // localhost, but this app is self-hosted and plenty of instances run over
+  // plain http on a LAN address, where it's undefined — so fall back to a
+  // throwaway textarea + execCommand rather than silently copying nothing.
+  const copyText = (text: string) => {
+    if (!text) return;
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard
+        .writeText(text)
+        .catch(() => {});
+      return;
+    }
+    const ta =
+      document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      document.execCommand("copy");
+    } catch {
+      // Nothing else to try — leave the document untouched.
+    }
+    document.body.removeChild(ta);
+  };
+
+
+  // posAtCoords() returns a position *inside* whatever text the pointer was
+  // over, so doc.nodeAt(pos) gives back the text node rather than the block
+  // containing it. Resolve up to the outermost block instead, so "Delete
+  // block" removes the paragraph/heading/list the user actually right-clicked.
+  const blockRangeAt = (
+    pos: number
+  ): { from: number; to: number } | null => {
+    if (!editor) return null;
+    try {
+      const $pos =
+        editor.state.doc.resolve(
+          Math.min(
+            Math.max(pos, 0),
+            editor.state.doc.content.size
+          )
+        );
+      // Depth 0 is the doc itself, depth 1 the top-level block. Deleting at
+      // depth 1 matches both the wording ("Delete block") and what the drag
+      // handle's own Delete already does, so the two entry points agree.
+      if ($pos.depth < 1) {
+        // The click landed directly between top-level nodes (e.g. the gap
+        // after the last block) — fall back to whatever node starts there.
+        const node =
+          editor.state.doc.nodeAt(pos);
+        return node
+          ? {
+              from: pos,
+              to: pos + node.nodeSize
+            }
+          : null;
+      }
+      return {
+        from: $pos.before(1),
+        to: $pos.after(1)
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  // Copy target: an existing non-empty selection wins (right-clicking inside
+  // a selection shouldn't throw it away), otherwise fall back to the block
+  // under the pointer.
+  const resolveContextRange = (): {
+    from: number;
+    to: number;
+  } => {
+    const sel = editor?.state.selection;
+    if (sel && !sel.empty) {
+      return { from: sel.from, to: sel.to };
+    }
+    const block = blockRangeAt(
+      contextMenu?.pos ?? 0
+    );
+    return block ?? { from: 0, to: 0 };
   };
 
   if (!editor) {
@@ -11185,325 +11823,15 @@ export const Editor: React.FC<
                         })()}
 
                         {/* 5. Assignee */}
-                        {(() => {
-                          const [
-                            assigneeUsers,
-                            setAssigneeUsers
-                          ] = useState<
-                            string[]
-                          >([]);
-                          const [
-                            assigneeOpen,
-                            setAssigneeOpen
-                          ] =
-                            useState(
-                              false
-                            );
-                          const [
-                            assigneeHighlight,
-                            setAssigneeHighlight
-                          ] = useState(0);
-                          const assigneeRef =
-                            useRef<HTMLDivElement>(
-                              null
-                            );
-                          const assigneeVal =
+                        <AssigneeField
+                          value={
                             frontMatter.assignee ||
-                            "";
-
-                          useEffect(() => {
-                            fetch(
-                              "/api/users",
-                              {
-                                credentials:
-                                  "include"
-                              }
-                            )
-                              .then(
-                                (r) =>
-                                  r.json()
-                              )
-                              .then(
-                                (d) =>
-                                  setAssigneeUsers(
-                                    (
-                                      d.users ??
-                                      []
-                                    ).map(
-                                      (
-                                        u: any
-                                      ) =>
-                                        u.username
-                                    )
-                                  )
-                              )
-                              .catch(
-                                () => {}
-                              );
-                          }, []);
-
-                          useEffect(() => {
-                            if (
-                              !assigneeOpen
-                            )
-                              return;
-                            function onClickOutside(
-                              e: MouseEvent
-                            ) {
-                              if (
-                                assigneeRef.current &&
-                                !assigneeRef.current.contains(
-                                  e.target as Element
-                                )
-                              ) {
-                                setAssigneeOpen(
-                                  false
-                                );
-                              }
-                            }
-                            document.addEventListener(
-                              "mousedown",
-                              onClickOutside
-                            );
-                            return () =>
-                              document.removeEventListener(
-                                "mousedown",
-                                onClickOutside
-                              );
-                          }, [
-                            assigneeOpen
-                          ]);
-
-                          // Includes an exact (case-insensitive) match too —
-                          // excluding it here used to be what made typing a
-                          // full, already-valid username (not just a prefix)
-                          // show "No matching users" instead of confirming
-                          // the match, since it was the only possible result.
-                          const assigneeList =
-                            assigneeVal === ""
-                              ? assigneeUsers
-                              : assigneeUsers.filter(
-                                  (u) =>
-                                    u
-                                      .toLowerCase()
-                                      .includes(
-                                        assigneeVal.toLowerCase()
-                                      )
-                                );
-
-                          // Re-clamp (not reset to 0) whenever the visible
-                          // list changes, so highlight doesn't jump back to
-                          // the top while arrowing/typing.
-                          useEffect(() => {
-                            setAssigneeHighlight(
-                              (h) =>
-                                assigneeList.length ===
-                                0
-                                  ? 0
-                                  : Math.min(
-                                      h,
-                                      assigneeList.length -
-                                        1
-                                    )
-                            );
-                          }, [
-                            assigneeList.length,
-                            assigneeVal
-                          ]);
-
-                          return (
-                            <div
-                              className="flex items-center gap-3"
-                              ref={
-                                assigneeRef
-                              }
-                            >
-                              <span className="w-20 text-slate-500 font-medium flex items-center gap-1.5 shrink-0">
-                                <User
-                                  size={
-                                    12
-                                  }
-                                />
-                                Assignee
-                              </span>
-                              <div className="flex-1 relative">
-                                <input
-                                  type="text"
-                                  value={
-                                    assigneeVal
-                                  }
-                                  placeholder="Assignee name..."
-                                  onFocus={() =>
-                                    setAssigneeOpen(
-                                      true
-                                    )
-                                  }
-                                  onChange={(
-                                    e
-                                  ) => {
-                                    onUpdateFrontMatter(
-                                      {
-                                        assignee:
-                                          e
-                                            .target
-                                            .value
-                                      }
-                                    );
-                                    setAssigneeOpen(
-                                      true
-                                    );
-                                  }}
-                                  onKeyDown={(
-                                    e
-                                  ) => {
-                                    if (
-                                      e.key ===
-                                      "Escape"
-                                    ) {
-                                      setAssigneeOpen(
-                                        false
-                                      );
-                                      (
-                                        e.target as HTMLInputElement
-                                      ).blur();
-                                      return;
-                                    }
-                                    if (
-                                      e.key ===
-                                      "Enter"
-                                    ) {
-                                      // Confirms whatever's typed (a
-                                      // highlighted suggestion if the
-                                      // dropdown is open, otherwise the
-                                      // free-typed value as-is) and blurs —
-                                      // without this, Enter used to do
-                                      // nothing when there was no exact
-                                      // suggestion highlighted, leaving the
-                                      // field focused and editable, which
-                                      // read as "nothing happened".
-                                      e.preventDefault();
-                                      const picked =
-                                        assigneeOpen
-                                          ? assigneeList[
-                                              assigneeHighlight
-                                            ]
-                                          : undefined;
-                                      if (
-                                        picked
-                                      ) {
-                                        onUpdateFrontMatter(
-                                          {
-                                            assignee:
-                                              picked
-                                          }
-                                        );
-                                      }
-                                      setAssigneeOpen(
-                                        false
-                                      );
-                                      (
-                                        e.target as HTMLInputElement
-                                      ).blur();
-                                      return;
-                                    }
-                                    if (
-                                      !assigneeOpen ||
-                                      assigneeList.length ===
-                                        0
-                                    )
-                                      return;
-                                    if (
-                                      e.key ===
-                                      "ArrowDown"
-                                    ) {
-                                      e.preventDefault();
-                                      setAssigneeHighlight(
-                                        (
-                                          h
-                                        ) =>
-                                          Math.min(
-                                            h +
-                                              1,
-                                            assigneeList.length -
-                                              1
-                                          )
-                                      );
-                                    } else if (
-                                      e.key ===
-                                      "ArrowUp"
-                                    ) {
-                                      e.preventDefault();
-                                      setAssigneeHighlight(
-                                        (
-                                          h
-                                        ) =>
-                                          Math.max(
-                                            h -
-                                              1,
-                                            0
-                                          )
-                                      );
-                                    }
-                                  }}
-                                  className="w-full bg-transparent hover:bg-slate-800/40 focus:bg-slate-900 border border-transparent focus:border-slate-800 rounded px-2.5 py-1 text-slate-200 outline-none transition"
-                                />
-                                {assigneeOpen &&
-                                  assigneeUsers.length >
-                                    0 && (
-                                    <div className="absolute top-full left-0 right-0 mt-1 bg-[#1c2330] border border-slate-700 rounded-lg shadow-xl z-50 overflow-hidden">
-                                      {assigneeList.map(
-                                        (
-                                          u,
-                                          i
-                                        ) => (
-                                          <button
-                                            key={
-                                              u
-                                            }
-                                            type="button"
-                                            onMouseEnter={() =>
-                                              setAssigneeHighlight(
-                                                i
-                                              )
-                                            }
-                                            onMouseDown={(
-                                              e
-                                            ) => {
-                                              e.preventDefault();
-                                              onUpdateFrontMatter(
-                                                {
-                                                  assignee:
-                                                    u
-                                                }
-                                              );
-                                              setAssigneeOpen(
-                                                false
-                                              );
-                                            }}
-                                            className={`w-full text-left px-3 py-2 text-xs transition ${i === assigneeHighlight ? "bg-slate-700 text-slate-100" : u === assigneeVal ? "text-indigo-400 bg-indigo-500/10" : "text-slate-300 hover:bg-slate-700"}`}
-                                          >
-                                            {
-                                              u
-                                            }
-                                          </button>
-                                        )
-                                      )}
-                                      {assigneeVal !==
-                                        "" &&
-                                        assigneeList.length ===
-                                          0 && (
-                                          <div className="px-3 py-2 text-xs text-slate-500 italic">
-                                            No
-                                            matching
-                                            users
-                                          </div>
-                                        )}
-                                    </div>
-                                  )}
-                              </div>
-                            </div>
-                          );
-                        })()}
+                            ""
+                          }
+                          onUpdateFrontMatter={
+                            onUpdateFrontMatter
+                          }
+                        />
 
                         {/* 6. Document Type */}
                         <div className="flex items-center gap-3">
@@ -12690,7 +13018,7 @@ export const Editor: React.FC<
           it stays genuinely viewport-relative regardless of any transformed
           ancestor between here and body — e.g. a Kanban card modal's own
           entrance-animation wrapper. */}
-      {false && bubbleVisible && createPortal(
+      {BUBBLE_MENU_ENABLED && bubbleVisible && createPortal(
         <div
           ref={bubbleRef}
           style={{
@@ -13412,19 +13740,35 @@ export const Editor: React.FC<
           );
           const rawSubLeft =
             menuLeft + MAIN_W + 4;
-          const subLeft =
+          const subLeft = Math.max(
+            4,
             rawSubLeft + SUB_W >
-            window.innerWidth - 8
+              window.innerWidth - 8
               ? menuLeft - SUB_W - 4
-              : rawSubLeft;
-          const menuTop = Math.min(
-            blockMenu.coords.top - 8,
-            window.innerHeight - 360
+              : rawSubLeft
           );
-          const subTop = Math.min(
-            blockMenu.coords.top - 8,
-            window.innerHeight - 360
-          );
+          // Each panel is clamped by its own height, with a Math.max floor as
+          // well as a Math.min ceiling. Previously all three shared one 360px
+          // estimate: too small for the taller "Turn into" list (10 rows,
+          // ~376px), which hung off the bottom of the window so its last
+          // entries — Quote and Code Block — couldn't be reached; and with no
+          // floor, `innerHeight - 360` went negative on a short viewport and
+          // pushed the menus off the top instead.
+          const MAIN_H = 352;
+          const SUB_H =
+            blockMenu.submenu === "transform"
+              ? 384
+              : 300;
+          const clampTop = (h: number) =>
+            Math.max(
+              8,
+              Math.min(
+                blockMenu.coords.top - 8,
+                window.innerHeight - h - 8
+              )
+            );
+          const menuTop = clampTop(MAIN_H);
+          const subTop = clampTop(SUB_H);
 
           // ── Shared menu item classes ──────────────────────────────────────
           const item =
@@ -13574,7 +13918,15 @@ export const Editor: React.FC<
                 : m
             );
 
-          return (
+          // Portaled to document.body for the same reason as the table
+          // gutters and the link-paste popup below: with Frosted Glass on,
+          // .editor-root-container carries a real backdrop-filter, which makes
+          // it the containing block for any position:fixed descendant — these
+          // coordinates come from getBoundingClientRect() (viewport-relative),
+          // so resolving them against that container's box instead put the menu
+          // in the wrong place, and its overflow-hidden then clipped whatever
+          // was left.
+          return createPortal(
             <>
               {/* ── Main menu ──────────────────────────────────────────── */}
               <div
@@ -13917,34 +14269,45 @@ export const Editor: React.FC<
                   </div>
                 </div>
               )}
-            </>
+            </>,
+            document.body
           );
         })()}
 
-      {/* Right-click context menu */}
-      {contextMenu?.open && editor && (
+      {/* Right-click context menu — portaled for the same containing-block
+          reason as the block menu above. */}
+      {contextMenu?.open &&
+        editor &&
+        createPortal(
         <div
           data-context-menu
           onContextMenu={e => e.preventDefault()}
           style={{
             position: "fixed",
-            top: `${contextMenu.coords.top}px`,
-            left: `${contextMenu.coords.left}px`,
+            // Clamped: the menu was pinned straight to the click point, so
+            // right-clicking near the right or bottom edge of the window put
+            // most of it off-screen.
+            top: `${Math.max(8, Math.min(contextMenu.coords.top, window.innerHeight - CONTEXT_MENU_H - 8))}px`,
+            left: `${Math.max(8, Math.min(contextMenu.coords.left, window.innerWidth - CONTEXT_MENU_W - 8))}px`,
             zIndex: 9999
           }}
           className="w-44 bg-[#161b22] border border-slate-700/80 rounded-xl shadow-2xl p-1.5 flex flex-col space-y-0.5 select-none animate-in fade-in zoom-in-95 duration-100"
         >
           <button
             onClick={() => {
-              editor
-                .chain()
-                .focus()
-                .setTextSelection(
-                  contextMenu.pos
+              // Copy whatever is selected; if nothing is, copy the block that
+              // was right-clicked. The old version collapsed the selection to
+              // the click position first and *then* ran execCommand("copy") —
+              // which, with an empty selection, copies nothing at all, so this
+              // entry silently did nothing every time.
+              const { from, to } = resolveContextRange();
+              copyText(
+                editor.state.doc.textBetween(
+                  from,
+                  to,
+                  "\n",
+                  " "
                 )
-                .run();
-              document.execCommand(
-                "copy"
               );
               setContextMenu(null);
             }}
@@ -13956,12 +14319,10 @@ export const Editor: React.FC<
             onClick={() => {
               const html =
                 editor.getHTML();
-              const md =
+              copyText(
                 turndownService.turndown(
                   html
-                );
-              navigator.clipboard.writeText(
-                md
+                )
               );
               setContextMenu(null);
             }}
@@ -13973,20 +14334,19 @@ export const Editor: React.FC<
           <div className="w-full h-px bg-slate-800 my-0.5" />
           <button
             onClick={() => {
-              const node =
-                editor.state.doc.nodeAt(
-                  contextMenu.pos
-                );
-              if (node) {
+              // posAtCoords() lands *inside* a paragraph's text, so
+              // doc.nodeAt(pos) returned that text node, not the block —
+              // "Delete block" deleted the run of text from the click point to
+              // the end of the span and left the block itself behind.
+              // blockRangeAt resolves up to the real enclosing block first.
+              const range = blockRangeAt(
+                contextMenu.pos
+              );
+              if (range) {
                 editor
                   .chain()
                   .focus()
-                  .deleteRange({
-                    from: contextMenu.pos,
-                    to:
-                      contextMenu.pos +
-                      node.nodeSize
-                  })
+                  .deleteRange(range)
                   .run();
               }
               setContextMenu(null);
@@ -13996,10 +14356,10 @@ export const Editor: React.FC<
             <Trash2 size={12} /> Delete
             block
           </button>
-        </div>
+        </div>,
+        document.body
       )}
 
-      {/* Internal link hover preview */}
       {/* Math formula edit / insert popover */}
       {mathEdit &&
         (() => {
@@ -14036,12 +14396,14 @@ export const Editor: React.FC<
             }
             setMathEdit(null);
           };
-          return (
+          // Portaled — see the block menu above for why position:fixed can't
+          // stay inside .editor-root-container.
+          return createPortal(
             <div
               style={{
                 position: "fixed",
-                top: `${mathEdit.y}px`,
-                left: `${Math.min(mathEdit.x, window.innerWidth - 340)}px`,
+                top: `${Math.max(8, Math.min(mathEdit.y, window.innerHeight - 160))}px`,
+                left: `${Math.max(8, Math.min(mathEdit.x, window.innerWidth - 340))}px`,
                 zIndex: 10000
               }}
               className="bf-popover-card w-80 bg-[#161b22] border border-violet-500/40 rounded-xl shadow-2xl p-3 animate-in fade-in zoom-in-95 duration-100"
@@ -14120,7 +14482,8 @@ export const Editor: React.FC<
                   Cancel
                 </button>
               </div>
-            </div>
+            </div>,
+            document.body
           );
         })()}
 
@@ -14153,12 +14516,13 @@ export const Editor: React.FC<
               .run();
             setDateEdit(null);
           };
-          return (
+          // Portaled — see the block menu above.
+          return createPortal(
             <div
               style={{
                 position: "fixed",
-                top: `${dateEdit.y}px`,
-                left: `${Math.min(dateEdit.x, window.innerWidth - 260)}px`,
+                top: `${Math.max(8, Math.min(dateEdit.y, window.innerHeight - 180))}px`,
+                left: `${Math.max(8, Math.min(dateEdit.x, window.innerWidth - 260))}px`,
                 zIndex: 10000
               }}
               className="bf-popover-card w-60 bg-[#161b22] border border-violet-500/40 rounded-xl shadow-2xl p-3 animate-in fade-in zoom-in-95 duration-100"
@@ -14214,16 +14578,19 @@ export const Editor: React.FC<
                   Cancel
                 </button>
               </div>
-            </div>
+            </div>,
+            document.body
           );
         })()}
 
-      {linkPreview && (
+      {/* Internal link hover preview — portaled, see the block menu above. */}
+      {linkPreview &&
+        createPortal(
         <div
           style={{
             position: "fixed",
-            top: `${linkPreview.coords.top}px`,
-            left: `${linkPreview.coords.left}px`,
+            top: `${Math.max(8, Math.min(linkPreview.coords.top, window.innerHeight - 130))}px`,
+            left: `${Math.max(8, Math.min(linkPreview.coords.left, window.innerWidth - 264))}px`,
             zIndex: 9999
           }}
           className="w-64 bg-[#161b22] border border-slate-700/80 rounded-xl shadow-2xl p-3 pointer-events-none animate-in fade-in zoom-in-95 duration-100"
@@ -14241,7 +14608,8 @@ export const Editor: React.FC<
               available.
             </p>
           )}
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Floating Slash Command Popup Menu */}
@@ -15415,9 +15783,11 @@ export const Editor: React.FC<
         </div>,
         document.body
       )}
-      {/* Attachment image hover preview bubble */}
+      {/* Attachment image hover preview bubble — portaled, see the block
+          menu above. */}
       {imgPreviewUrl &&
-        imgPreviewPos && (
+        imgPreviewPos &&
+        createPortal(
           <div
             className="no-print fixed z-[9999] pointer-events-none rounded-lg overflow-hidden shadow-2xl border border-slate-700/80 bg-slate-900"
             style={{
@@ -15432,7 +15802,8 @@ export const Editor: React.FC<
               alt=""
               className="block w-36 h-auto max-h-40 object-contain"
             />
-          </div>
+          </div>,
+          document.body
         )}
     </div>
   );
