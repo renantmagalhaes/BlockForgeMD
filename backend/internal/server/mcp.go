@@ -2,9 +2,9 @@ package server
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
-	"database/sql"
+	"log"
+
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -17,14 +17,6 @@ import (
 )
 
 var mcpIdentity = &mcp.Implementation{Name: "BlockForgeMD", Version: "1.0"}
-
-func (s *Server) initMCP() error {
-	_, err := s.db.Conn.Exec(`CREATE TABLE IF NOT EXISTS plugin_mcp_access (
- user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
- token_hash BLOB UNIQUE, policy TEXT NOT NULL
- )`)
-	return err
-}
 
 func (s *Server) registerMCPRoutes(r chi.Router) {
 	r.Get("/plugins/mcp-access/config", s.mcpAccessConfig)
@@ -41,58 +33,6 @@ type mcpPolicy struct {
 	Tools      []string `json:"tools"`
 }
 
-func (s *Server) mcpAccessConfig(w http.ResponseWriter, r *http.Request) {
-	uid := userFromCtx(r).ID
-	w.Header().Set("Cache-Control", "no-store")
-	policy := mcpPolicy{ReadOnly: true, Workspaces: []string{}, Tools: []string{}}
-	var hash, raw []byte
-	err := s.db.Conn.QueryRow("SELECT token_hash,policy FROM plugin_mcp_access WHERE user_id=?", uid).Scan(&hash, &raw)
-	if err != sql.ErrNoRows && (err != nil || json.Unmarshal(raw, &policy) != nil) {
-		http.Error(w, "Unable to load MCP permissions", 500)
-		return
-	}
-	var available []string
-	for _, t := range localTools() {
-		available = append(available, t.Name)
-	}
-	if r.Method == http.MethodGet {
-		respondJSON(w, map[string]any{"enabled": policy.Enabled, "readOnly": policy.ReadOnly, "tools": policy.Tools, "workspaces": policy.Workspaces, "availableTools": available, "hasToken": len(hash) > 0})
-		return
-	}
-	var req struct {
-		mcpPolicy
-		Rotate bool `json:"rotate"`
-	}
-	req.ReadOnly = true
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(&req) != nil || req.Tools == nil || req.Workspaces == nil {
-		http.Error(w, "Specify tools and workspaces", 400)
-		return
-	}
-	for _, tool := range req.Tools {
-		if !slices.Contains(available, tool) {
-			http.Error(w, "Unknown tool", 400)
-			return
-		}
-	}
-	token := ""
-	// Keep an existing token in SQL so a concurrent save cannot restore a revoked token.
-	var next []byte
-	if req.Enabled && (req.Rotate || len(hash) == 0) {
-		token = "bfmcp_" + rand.Text()
-		sum := sha256.Sum256([]byte(token))
-		next = sum[:]
-	}
-	raw, _ = json.Marshal(req.mcpPolicy)
-	_, err = s.db.Conn.Exec(`INSERT INTO plugin_mcp_access(user_id,token_hash,policy) VALUES(?,?,?)
- ON CONFLICT(user_id) DO UPDATE SET policy=excluded.policy,
- token_hash=CASE WHEN ? THEN coalesce(excluded.token_hash,token_hash) ELSE NULL END`, uid, next, string(raw), req.Enabled)
-	if err != nil {
-		http.Error(w, "Unable to save MCP permissions", 500)
-		return
-	}
-	respondJSON(w, map[string]string{"token": token})
-}
-
 // This route accepts only dedicated MCP credentials. A normal session or API
 // key cannot bypass the owner's explicit tool and workspace grants.
 func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
@@ -106,10 +46,14 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	sum := sha256.Sum256([]byte(token))
-	var uid string
+	var uid, keyID, keyName string
 	var raw []byte
 	var policy mcpPolicy
-	if !ok || !strings.HasPrefix(token, "bfmcp_") || s.db.Conn.QueryRow(`SELECT user_id,policy FROM plugin_mcp_access JOIN users ON id=user_id WHERE token_hash=?`, sum[:]).Scan(&uid, &raw) != nil || json.Unmarshal(raw, &policy) != nil || !policy.Enabled {
+	if !ok || !strings.HasPrefix(token, "bfmcp_") || s.db.Conn.QueryRowContext(r.Context(), `
+ UPDATE plugin_mcp_keys SET last_used=unixepoch()
+ WHERE token_hash=? AND (expires_at IS NULL OR expires_at>unixepoch())
+ AND user_id IN (SELECT id FROM users)
+ RETURNING user_id,id,name,policy`, sum[:]).Scan(&uid, &keyID, &keyName, &raw) != nil || json.Unmarshal(raw, &policy) != nil || !policy.Enabled {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		http.Error(w, "Invalid MCP token", 401)
 		return
@@ -125,6 +69,13 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 				return nil, errors.New("invalid arguments")
 			}
 			output, err := s.callLocalTool(ctx, uid, policy.Workspaces, t.Name, args)
+			outcome := "ok"
+			if err != nil {
+				outcome = "failed"
+			}
+			if auditErr := recordMCPEvent(s.db.Conn, uid, keyID, keyName, t.Name, outcome); auditErr != nil {
+				log.Printf("MCP history: %v", auditErr)
+			}
 			if err != nil {
 				return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}, nil
 			}

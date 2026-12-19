@@ -11,7 +11,7 @@ const pluginCards = [
   { id: 'ai-assistant', name: 'AI Assistant', icon: Sparkles, description: 'Ask about appointments, tasks and pages in the current workspace.' },
   { id: 'llm-providers', name: 'LLM Providers', icon: Cpu, description: 'Choose a language model for the assistant.' },
   { id: 'mcp-servers', name: 'MCP Servers', icon: Plug, description: 'Connect external tools to the assistant.' },
-  { id: 'mcp-access', name: 'MCP Access', icon: KeyRound, description: 'Give external clients access to selected workspace tools.' },
+  { id: 'mcp-access', name: 'MCP Access', icon: KeyRound, description: 'Manage per-client keys, workspace permissions and access history.' },
 ]
 
 type PluginMeta = {

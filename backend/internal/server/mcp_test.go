@@ -4,7 +4,9 @@ import (
 	"blockforgemd/internal/db"
 	"blockforgemd/internal/watcher"
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -56,8 +58,8 @@ func TestMCPStreamableRoundTrip(t *testing.T) {
 	request("mcp", "{}", 401)
 	const access = "plugins/mcp-access/config"
 	const remote = "plugins/mcp-servers/config"
-	const policy = `{"enabled":true,"readOnly":true,"tools":["get_page","create_page","list_tags"],"workspaces":["Work"],"rotate":true}`
-	var token struct{ Token string }
+	const policy = `{"action":"create","name":"Client","readOnly":true,"tools":["get_page","list_tags"],"workspaces":["Work"]}`
+	var token struct{ ID, Token string }
 	if err = json.Unmarshal([]byte(request(access, policy, 200)), &token); err != nil || token.Token == "" {
 		t.Fatalf("missing token: %v", err)
 	}
@@ -104,7 +106,7 @@ func TestMCPStreamableRoundTrip(t *testing.T) {
 			t.Fatal("unauthorized workspace exposed")
 		}
 	}
-	request(access, `{"enabled":true,"readOnly":false,"tools":["create_page"],"workspaces":["Work"]}`, 200)
+	request(access, fmt.Sprintf(`{"action":"update","name":"Client","id":"%s","readOnly":false,"tools":["create_page"],"workspaces":["Work"]}`, token.ID), 200)
 	tools, err = s.remoteTools(t.Context(), user.ID)
 	if err != nil || len(tools) != 0 {
 		t.Fatalf("revoked tools still listed: %v %v", tools, err)
@@ -128,7 +130,7 @@ func TestMCPStreamableRoundTrip(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	request(access, `{"enabled":true,"readOnly":true,"tools":["list_appointments"],"workspaces":["Work"]}`, 200)
+	request(access, fmt.Sprintf(`{"action":"update","name":"Client","id":"%s","readOnly":true,"tools":["list_appointments"],"workspaces":["Work"]}`, token.ID), 200)
 	c.Tools = []string{"list_appointments"}
 	save()
 	visits, err := s.callRemoteTool(t.Context(), user.ID, "mcp_local__list_appointments", map[string]any{"start": "2026-11-01", "end": "2026-12-01"})
@@ -136,7 +138,11 @@ func TestMCPStreamableRoundTrip(t *testing.T) {
 	if err != nil || !bytes.Contains(raw, []byte("Work/visit.md")) || bytes.Contains(raw, []byte("Home/visit.md")) {
 		t.Fatalf("local appointments: %s %v", raw, err)
 	}
-	request(access, policy, 200)
+	history := request(access, "", 200)
+	if !strings.Contains(history, `"event":"list_appointments"`) || !strings.Contains(history, `"outcome":"failed"`) || strings.Contains(history, "visit.md") || strings.Contains(history, `"lastUsed":null`) {
+		t.Fatal(history)
+	}
+	request(access, fmt.Sprintf(`{"action":"rotate","id":"%s"}`, token.ID), 200)
 	if _, err = s.remoteTools(t.Context(), user.ID); err == nil {
 		t.Fatal("rotated credential still valid")
 	}
@@ -152,4 +158,93 @@ func TestMCPNetworkPolicy(t *testing.T) {
 	if (mcpRemote{Name: "x", URL: "http://example.org/mcp"}).validate() == nil {
 		t.Fatal("accepted plaintext URL")
 	}
+}
+
+func TestMCPKeyLifecycle(t *testing.T) {
+	s, _ := newTestServer(t)
+	alice := testSessionCookie(t, s)
+	bob, err := s.db.CreateUser("bob", "unused")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := s.db.CreateSession(bob.ID, time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := &http.Cookie{Name: "bf_session", Value: session}
+	type key struct{ ID, Token string }
+	change := func(cookie *http.Cookie, body string, want int) key {
+		t.Helper()
+		r := httptest.NewRequest("POST", "/api/plugins/mcp-access/config", strings.NewReader(body))
+		r.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("%d: %s", w.Code, w.Body.String())
+		}
+		var k key
+		if want == 200 {
+			if err := json.Unmarshal(w.Body.Bytes(), &k); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return k
+	}
+	check := func(token string, want int) {
+		t.Helper()
+		r := httptest.NewRequest("POST", "/api/mcp", strings.NewReader(`{"jsonrpc":"2.0","method":"tools/list","id":1}`))
+		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Accept", "application/json, text/event-stream")
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("%d: %s", w.Code, w.Body.String())
+		}
+	}
+	const create = `{"action":"create","name":"A","workspaces":["Work"],"tools":["list_tasks"]}`
+	a := change(alice, create, 200)
+	b := change(alice, strings.Replace(create, `"A"`, `"B"`, 1), 200)
+	change(alice, create, 409)
+	change(alice, strings.Replace(create, "list_tasks", "update_page", 1), 400)
+	change(alice, strings.Replace(create, `"action"`, `"expiresAt":1,"action"`, 1), 400)
+	check(a.Token, 200)
+	check(b.Token, 200)
+	rotate := fmt.Sprintf(`{"action":"rotate","id":"%s"}`, a.ID)
+	change(other, rotate, 404)
+	next := change(alice, rotate, 200)
+	check(a.Token, 401)
+	check(next.Token, 200)
+	check(b.Token, 200)
+	revoke := fmt.Sprintf(`{"action":"revoke","id":"%s"}`, a.ID)
+	change(other, revoke, 404)
+	change(alice, revoke, 200)
+	check(next.Token, 401)
+	check(b.Token, 200)
+	if _, err := s.db.Conn.Exec("UPDATE plugin_mcp_keys SET expires_at=unixepoch() WHERE id=?", b.ID); err != nil {
+		t.Fatal(err)
+	}
+	check(b.Token, 401)
+	change(alice, strings.Replace(rotate, a.ID, b.ID, 1), 404)
+	// Simulate upgrading an existing deployment.
+	hash := sha256.Sum256([]byte("bfmcp_legacy"))
+	if _, err := s.db.Conn.Exec(`CREATE TABLE plugin_mcp_access(user_id TEXT,token_hash BLOB,policy TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Conn.Exec(`INSERT INTO plugin_mcp_access VALUES(?,?,?)`, bob.ID, hash[:], `{"enabled":true,"readOnly":true,"workspaces":["Work"],"tools":["list_tasks"]}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.initMCP(); err != nil {
+		t.Fatal(err)
+	}
+	check("bfmcp_legacy", 200)
+	keys, events, err := s.listMCPKeys(bob.ID)
+	if err != nil || len(keys) != 1 || keys[0].Name != "Original key" || len(events) != 0 {
+		t.Fatal(keys, events, err)
+	}
+	change(other, fmt.Sprintf(`{"action":"revoke","id":"%s"}`, keys[0].ID), 200)
+	if err := s.initMCP(); err != nil {
+		t.Fatal(err)
+	}
+	check("bfmcp_legacy", 401)
 }

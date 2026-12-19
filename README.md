@@ -187,8 +187,8 @@ A plugin store (**Settings → Plugins**) for connecting external tools, calenda
 - **Google Calendar** — 2-way sync between any page's due date and events on your Google Calendar. See [docs/plugins/google-calendar.md](docs/plugins/google-calendar.md) for setup (creating a Google OAuth Client, etc). **Requires BlockForgeMD to be reachable at a real hostname — Google's OAuth rejects private/LAN IP addresses (e.g. `10.x.x.x`, `192.168.x.x`) as redirect URIs outright.** See the doc's requirement callout if you only have a private IP.
 - **[AI Assistant](docs/plugins/assistant.md)** — ask about tasks, appointments, tags and pages. Common questions run without a model.
 - **[LLM Providers](docs/plugins/assistant.md#llm-providers)** — choose a hosted model or Ollama for more complex questions and optional summaries.
-- **[MCP Servers](docs/plugins/assistant.md#mcp-servers)** — discover and approve external tools.
-- **[MCP Access](docs/plugins/assistant.md#mcp-access)** — connect external clients to selected workspace tools.
+- **[MCP Servers](docs/plugins/assistant.md#mcp-servers)** — discover and approve external tools. See the [MCP server wishlist](docs/plugins/mcp-server-ideas.md).
+- **[MCP Access](docs/plugins/assistant.md#mcp-access)** — issue named keys with per-client permissions, expiration and access history.
 
 See [docs/plugins/](docs/plugins/) for the full list and setup guides.
 

@@ -16,8 +16,8 @@ Google Calendar also routes sync **per page**, not just per user: a due-dated pa
 - **[AI Auto Tags](ai-auto-tags.md)** — contextual Markdown tags generated through Ollama, OpenRouter, OpenCode, or OpenCode Go.
 - **[AI Assistant](assistant.md)** — ask about tasks, appointments, tags and pages. Common questions run without a model.
 - **[LLM Providers](assistant.md#llm-providers)** — choose a hosted model or Ollama for more complex questions and optional summaries.
-- **[MCP Servers](assistant.md#mcp-servers)** — discover and approve external tools.
-- **[MCP Access](assistant.md#mcp-access)** — connect external clients to selected workspace tools.
+- **[MCP Servers](assistant.md#mcp-servers)** — discover and approve external tools. See the [MCP server wishlist](mcp-server-ideas.md).
+- **[MCP Access](assistant.md#mcp-access)** — issue named keys with per-client permissions, expiration and access history.
 
 ## Building a new plugin
 

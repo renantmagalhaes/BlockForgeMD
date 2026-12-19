@@ -36,6 +36,13 @@ function useConfig<T>(id: string) {
       .catch(e => { if (!controller.signal.aborted) setMessage(e.message) })
     return () => controller.abort()
   }, [path])
+  async function refresh() {
+    setBusy(true)
+    setMessage('')
+    try { setConfig(await pluginRequest<T>(path)) }
+    catch (e) { setMessage(e instanceof Error ? e.message : 'Refresh failed.') }
+    finally { setBusy(false) }
+  }
   async function save(data: unknown, after?: (token?: string) => void) {
     setBusy(true)
     setMessage('')
@@ -50,73 +57,145 @@ function useConfig<T>(id: string) {
   }
   const status = <p role="status" className="break-words text-slate-400">{message || (!config && 'Loading…')}</p>
   function edit(next: T) { setConfig(next); setMessage('') }
-  return { config, edit, busy, status, save }
+  return { config, edit, busy, status, save, refresh }
 }
 
-type Access = {
-  enabled: boolean
+type Grants = {
+  id: string
+  name: string
   readOnly: boolean
   workspaces: string[]
   tools: string[]
+  expiresAt: number | null
+}
+
+type Access = {
+  keys: (Grants & { lastUsed: number | null, createdAt: number })[]
   availableTools: string[]
-  hasToken: boolean
+  history: { keyId: string, name: string, event: string, outcome: string, at: number }[]
 }
 
 function toggle(values: string[], name: string) {
   return values.includes(name) ? values.filter(v => v !== name) : [...values, name]
 }
 
+function localTime(seconds: number) {
+  return new Date(seconds * 1000).toLocaleString()
+}
+
+function dateValue(seconds: number | null) {
+  if (!seconds) return ''
+  const date = new Date(seconds * 1000)
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 19)
+}
+
 function AccessSettings() {
-  const { config: c, edit, busy, status, save } = useConfig<Access>('mcp-access')
+  const { config, busy, status, save, refresh } = useConfig<Access>('mcp-access')
   const [workspaces, setWorkspaces] = useState<string[]>()
   const [failure, setFailure] = useState(false)
-  const [token, setToken] = useState('')
+  const [draft, setDraft] = useState<Grants>()
+  const [secret, setSecret] = useState<{ name: string, token: string }>()
+  const [copyStatus, setCopyStatus] = useState('')
   useEffect(() => {
     fetch('/api/workspaces').then(async r => {
       if (!r.ok) throw new Error()
       setWorkspaces((await r.json()).workspaces ?? [])
     }).catch(() => setFailure(true))
   }, [])
-  if (!c) return status
+  if (!config) return status
   const writable = (tool: string) => tool === 'create_page' || tool === 'update_page'
-  function submit(rotate: boolean) {
-    if (!c) return
-    const { enabled, readOnly, workspaces, tools } = c
-    void save({ enabled, readOnly, workspaces, tools, rotate }, value => setToken(value || ''))
+  function submit(action: 'create' | 'update' | 'rotate' | 'revoke', key: Grants) {
+    if ((action === 'rotate' || action === 'revoke') &&
+      !confirm(`${action === 'rotate' ? 'Rotate' : 'Revoke'} “${key.name}”? Its current token will stop working immediately.`)) return
+    const { id, name, tools, workspaces, readOnly, expiresAt } = key
+    void save(action === 'create' || action === 'update'
+      ? { action, id, name, tools, workspaces, readOnly, expiresAt }
+      : { action, id }, token => {
+      setDraft(undefined)
+      setCopyStatus('')
+      if (token) setSecret({ name, token })
+    })
   }
+  if (secret) return <div className="space-y-3">
+    <h5 className="font-bold break-words">New key for {secret.name}</h5>
+    <p>Copy this token now. You cannot see it again after closing this view.</p>
+    <input aria-label="New bearer token" className={input} readOnly value={secret.token} onFocus={e => e.target.select()} />
+    <div className="flex gap-2">
+      <button className={primary} onClick={async () => {
+        try { await navigator.clipboard.writeText(secret.token); setCopyStatus('Copied.') }
+        catch { setCopyStatus('Select the token and copy it manually.') }
+      }}>Copy token</button>
+      <button className={secondary} onClick={() => setSecret(undefined)}>Hide token</button>
+    </div>
+    <p role="status">{copyStatus}</p>
+  </div>
+  if (draft) return <fieldset disabled={busy} className="space-y-3">
+    <h5 className="font-bold">{draft.id ? 'Edit access key' : 'Generate access key'}</h5>
+    <label className="block">Key name
+      <input className={input} placeholder="OpenCode" maxLength={100} value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} />
+    </label>
+    <label className="block">Expires at (local time, optional)
+      <input className={input} type="datetime-local" step="1" value={dateValue(draft.expiresAt)}
+        onChange={e => setDraft({ ...draft, expiresAt: e.target.value ? Math.floor(Date.parse(e.target.value) / 1000) : null })} />
+    </label>
+    <label className="block"><input type="checkbox" checked={draft.readOnly} onChange={e => setDraft({ ...draft, readOnly: e.target.checked, tools: draft.tools.filter(t => !e.target.checked || !writable(t)) })} /> Read only</label>
+    {!draft.readOnly && <p className="text-amber-400">Write tools can create or replace Markdown files without further confirmation.</p>}
+    <h5 className="font-semibold">Workspaces</h5>
+    {failure && <p role="alert">Could not load workspaces.</p>}
+    {workspaces?.length === 0 && <p>Create a workspace first.</p>}
+    {[...new Set([...(workspaces ?? []), ...draft.workspaces])].map(name => <label key={name} className="block break-all">
+      <input type="checkbox" checked={draft.workspaces.includes(name)} onChange={() => setDraft({ ...draft, workspaces: toggle(draft.workspaces, name) })} /> {name}
+    </label>)}
+    <h5 className="font-semibold">Tools</h5>
+    <div className="grid sm:grid-cols-2 gap-2">
+      {config.availableTools.filter(t => !draft.readOnly || !writable(t)).map(t => <label key={t}>
+        <input type="checkbox" checked={draft.tools.includes(t)} onChange={() => setDraft({ ...draft, tools: toggle(draft.tools, t) })} /> {t}
+      </label>)}
+    </div>
+    <div className="flex gap-2">
+      <button className={primary} disabled={!draft.name.trim() || !draft.tools.length || !draft.workspaces.length}
+        onClick={() => submit(draft.id ? 'update' : 'create', draft)}>{draft.id ? 'Save changes' : 'Generate key'}</button>
+      <button className={secondary} onClick={() => setDraft(undefined)}>Cancel</button>
+    </div>
+    {status}
+  </fieldset>
   return <>
-    <p>Streamable HTTP endpoint</p>
+    <p>Streamable HTTP requires a bearer token. Use a separate key for each client.</p>
     <code className="select-all break-all">{location.origin}/api/mcp</code>
     <fieldset disabled={busy} className="space-y-3">
-      <label className="block"><input type="checkbox" checked={c.enabled} onChange={e => edit({ ...c, enabled: e.target.checked })} /> Enable MCP access</label>
-      {c.enabled ? <>
-        <label className="block"><input type="checkbox" checked={c.readOnly} onChange={e => edit({ ...c, readOnly: e.target.checked, tools: (c.tools ?? []).filter(t => !e.target.checked || !writable(t)) })} /> Read only</label>
-        <p>Choose at least one workspace and tool. Anyone with the bearer token can use these permissions.</p>
-        <h5 className="font-semibold">Workspaces</h5>
-        {failure && <p role="alert">Could not load workspaces.</p>}
-        {workspaces?.map(name => <label key={name} className="block break-all">
-          <input type="checkbox" checked={c.workspaces?.includes(name) ?? false} onChange={() => edit({ ...c, workspaces: toggle(c.workspaces ?? [], name) })} /> {name}
-        </label>)}
-        <h5 className="font-semibold">Tools</h5>
-        <div className="grid sm:grid-cols-2 gap-2">
-          {c.availableTools.filter(t => !c.readOnly || !writable(t)).map(t => <label key={t}>
-            <input type="checkbox" checked={c.tools?.includes(t) ?? false} onChange={() => edit({ ...c, tools: toggle(c.tools ?? [], t) })} /> {t}
-          </label>)}
-        </div>
-      </> : c.hasToken && <p>Saving will revoke the current token.</p>}
-      <div className="flex flex-wrap gap-2">
-        <button className={primary} onClick={() => submit(false)}>Save access</button>
-        {c.enabled && c.hasToken && <button className={secondary} onClick={() => {
-          if (confirm('Save changes and invalidate the existing token?')) submit(true)
-        }}>Save and rotate token</button>}
+      <div className="flex items-center justify-between gap-2">
+        <h5 className="font-bold mr-auto">Access keys</h5>
+        <button className={secondary} onClick={refresh}>Refresh</button>
+        <button className={primary} onClick={() => setDraft({ id: '', name: '', tools: [], workspaces: [], readOnly: true, expiresAt: null })}>New key</button>
       </div>
+      {!config.keys.length && <p>No keys yet. MCP access is disabled.</p>}
+      {config.keys.map(key => {
+        const expired = key.expiresAt !== null && key.expiresAt * 1000 <= Date.now()
+        return <div key={key.id} className="rounded-xl border border-slate-700 p-3 space-y-2 break-words">
+          <div className="flex items-center justify-between gap-2"><strong className="min-w-0">{key.name}</strong>
+            <span className={expired ? 'text-amber-400' : 'text-slate-400'}>{expired ? 'Expired' : key.readOnly ? 'Read only' : 'Writes allowed'}</span>
+          </div>
+          <p>{key.workspaces.join(', ')} · {key.tools.join(', ')}</p>
+          <p className="text-slate-400">Last used {key.lastUsed ? localTime(key.lastUsed) : '— never'}<br />
+            {key.expiresAt ? 'Expires ' + localTime(key.expiresAt) : 'No expiration'}</p>
+          <div className="flex gap-2 flex-wrap">
+            {!expired && <>
+              <button className={secondary} onClick={() => setDraft({ ...key, tools: key.tools.filter(t => !key.readOnly || !writable(t)) })}>Edit</button>
+              <button className={secondary} onClick={() => submit('rotate', key)}>Rotate</button>
+            </>}
+            <button className="px-2 text-red-400" onClick={() => submit('revoke', key)}>Revoke</button>
+          </div>
+        </div>
+      })}
     </fieldset>
-    {token && <div className="space-y-2">
-      <p>Copy this bearer token now. It is shown only once.</p>
-      <input aria-label="New bearer token" className={input} readOnly value={token} onFocus={e => e.target.select()} />
-      <button className={secondary} onClick={() => setToken('')}>Hide token</button>
-    </div>}
     {status}
+    <details>
+      <summary className="cursor-pointer font-semibold">Access history ({config.history.length})</summary>
+      <p className="my-2 text-slate-400">Latest 100 key changes and tool calls.</p>
+      {config.history.map((item, index) => <p key={index} className="py-2 border-t border-slate-800 break-words">
+        {item.name} · {item.event} · {item.outcome}<br /><span className="text-slate-400">{localTime(item.at)}</span>
+      </p>)}
+    </details>
   </>
 }
 
