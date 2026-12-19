@@ -920,6 +920,36 @@ function AccessTab({ currentUserId }: { currentUserId: string }) {
   )
 }
 
+function SettingsScrollPane({ children }: React.PropsWithChildren) {
+  const pane = useRef<HTMLDivElement>(null)
+  const end = useRef<HTMLDivElement>(null)
+  const [hasMore, setHasMore] = useState(false)
+
+  useEffect(() => {
+    // Observe the end of the content instead of measuring layout on every
+    // scroll. This also follows async plugin loads and changes in pane height.
+    const observer = new IntersectionObserver(entries => {
+      setHasMore(!entries[entries.length - 1].isIntersecting)
+    }, { root: pane.current, rootMargin: '0px 0px 8px 0px' })
+    observer.observe(end.current!)
+    return () => observer.disconnect()
+  }, [])
+
+  return (
+    <div className="relative flex-1 min-h-0">
+      <div ref={pane} className="h-full overflow-y-auto overscroll-y-contain no-scrollbar pr-1 will-change-transform">
+        {children}
+        <div ref={end} aria-hidden="true" />
+      </div>
+      {hasMore && (
+        <div aria-hidden="true" className="pointer-events-none absolute bottom-0 left-0 right-1 h-10 flex items-end justify-center pb-1 bg-gradient-to-t from-[var(--bg-elevated)] to-transparent">
+          <ChevronsDown size={13} className="text-slate-500 animate-bounce" />
+        </div>
+      )}
+    </div>
+  )
+}
+
 // ─── App ──────────────────────────────────────────────────────────────────────
 const App: React.FC = () => {
   // Seed from localStorage to avoid flash on initial paint; backend is authoritative
@@ -1517,19 +1547,6 @@ const App: React.FC = () => {
   const [adminModalOpen, setAdminModalOpen] = useState(false)
   const [assistantOpen, setAssistantOpen] = useState(false)
   const [settingsTab, setSettingsTab] = useState<'general' | 'appearance' | 'editor' | 'history' | 'about' | 'users' | 'access' | 'plugins'>('general')
-  const settingsScrollRef = useRef<HTMLDivElement>(null)
-  const [settingsScrollable, setSettingsScrollable] = useState(false)
-  const checkSettingsScroll = () => {
-    const el = settingsScrollRef.current
-    if (!el) return
-    setSettingsScrollable(el.scrollHeight - el.scrollTop - el.clientHeight > 8)
-  }
-  useEffect(() => {
-    if (!adminModalOpen) return
-    // Wait a frame so the newly-rendered tab content has been laid out.
-    const id = requestAnimationFrame(checkSettingsScroll)
-    return () => cancelAnimationFrame(id)
-  }, [settingsTab, adminModalOpen])
   useEffect(() => {
     if (!adminModalOpen) return
     const handler = (e: KeyboardEvent) => { if (e.key === 'Escape') setAdminModalOpen(false) }
@@ -4283,12 +4300,7 @@ const App: React.FC = () => {
 
               {/* Settings Content Pane */}
               <div className="flex-1 min-w-0 pl-0 md:pl-6 pt-4 md:pt-0 flex flex-col min-h-0">
-                <div className="relative flex-1 min-h-0">
-                  <div
-                    ref={settingsScrollRef}
-                    onScroll={checkSettingsScroll}
-                    className="h-full overflow-y-auto no-scrollbar pr-1"
-                  >
+                <SettingsScrollPane>
                   {settingsTab === 'general' && (
                     <div className="space-y-6 animate-in fade-in duration-150">
                       {/* Default Page */}
@@ -5098,15 +5110,7 @@ const App: React.FC = () => {
                   {settingsTab === 'plugins' && (
                     <PluginsSettings onAsk={() => { setAdminModalOpen(false); setMobileDrawerOpen(false); setAssistantOpen(true) }} />
                   )}
-                  </div>
-
-                  {/* Scroll-for-more hint — only shown while there's unscrolled content below */}
-                  {settingsScrollable && (
-                    <div className="pointer-events-none absolute bottom-0 left-0 right-1 h-10 flex items-end justify-center pb-1 bg-gradient-to-t from-[var(--bg-elevated)] to-transparent">
-                      <ChevronsDown size={13} className="text-slate-500 animate-bounce" />
-                    </div>
-                  )}
-                </div>
+                </SettingsScrollPane>
 
                 {/* Done Button */}
                 <div className="pt-4 border-t border-slate-800 flex justify-end shrink-0 mt-4">
