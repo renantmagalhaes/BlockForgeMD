@@ -6,6 +6,7 @@ package aitags
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -28,6 +29,23 @@ const defaultPollIntervalSeconds = 900
 const defaultMaxTags = 5
 const ollamaProvider = "ollama"
 const openRouterProvider = "openrouter"
+const openCodeProvider = "opencode"
+const openCodeGoProvider = "opencode-go"
+
+// Hosted providers use fixed destinations. The user-editable endpoint belongs
+// exclusively to Ollama and must never receive a hosted provider's key.
+var hostedProviders = map[string]struct {
+	name, modelsURL, chatURL string
+}{
+	openRouterProvider: {"OpenRouter", "https://openrouter.ai/api/v1/models", "https://openrouter.ai/api/v1/chat/completions"},
+	openCodeProvider:   {"OpenCode", "https://opencode.ai/inference/v1/models", "https://opencode.ai/inference/openai/v1/chat/completions"},
+	openCodeGoProvider: {"OpenCode Go", "https://opencode.ai/inference/go/v1/models", "https://opencode.ai/inference/go/openai/v1/chat/completions"},
+}
+
+func secretName(provider, userID string) string {
+	// Preserve the existing OpenRouter key name.
+	return "ai_auto_tags_" + provider + "_key:" + userID
+}
 
 type LocalWriter interface {
 	UpdateFrontMatter(string, map[string]interface{}) error
@@ -102,16 +120,17 @@ func (p *Plugin) OnFileChanged(path string) {
 }
 
 type ConfigResult struct {
-	Provider            string   `json:"provider"`
-	Endpoint            string   `json:"endpoint"`
-	HasEndpoint         bool     `json:"hasEndpoint"`
-	HasAPIKey           bool     `json:"hasApiKey"`
-	Model               string   `json:"model"`
-	AutoEnabled         bool     `json:"autoEnabled"`
-	RecheckOnChange     bool     `json:"recheckOnChange"`
-	PollIntervalSeconds int      `json:"pollIntervalSeconds"`
-	MaxTags             int      `json:"maxTags"`
-	Workspaces          []string `json:"workspaces"` // empty = all workspaces
+	Provider            string          `json:"provider"`
+	Endpoint            string          `json:"endpoint"`
+	HasEndpoint         bool            `json:"hasEndpoint"`
+	HasAPIKey           bool            `json:"hasApiKey"`
+	SavedKeys           map[string]bool `json:"savedKeys"`
+	Model               string          `json:"model"`
+	AutoEnabled         bool            `json:"autoEnabled"`
+	RecheckOnChange     bool            `json:"recheckOnChange"`
+	PollIntervalSeconds int             `json:"pollIntervalSeconds"`
+	MaxTags             int             `json:"maxTags"`
+	Workspaces          []string        `json:"workspaces"` // empty = all workspaces
 }
 
 // ListModels gets the models available from the selected provider.
@@ -125,33 +144,43 @@ func (p *Plugin) ListModels(ctx context.Context, userID, provider, endpoint, api
 		endpoint = cfg.Endpoint
 		apiKey = ""
 	}
-	if provider == openRouterProvider {
-		if apiKey == "" {
-			var err error
-			apiKey, err = p.openRouterKey(userID)
-			if err != nil {
-				return nil, err
-			}
-		}
-		if apiKey == "" {
-			return nil, errors.New("enter an OpenRouter API key first")
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://openrouter.ai/api/v1/models", nil)
+	if hosted, ok := hostedProviders[provider]; ok {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, hosted.modelsURL, nil)
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("Authorization", "Bearer "+apiKey)
+		// Both OpenCode catalogs are public. Keep credentials out of discovery.
+		if provider == openRouterProvider {
+			if apiKey == "" {
+				apiKey, err = p.providerKey(userID, provider)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if apiKey == "" {
+				return nil, errors.New("enter an OpenRouter API key first")
+			}
+			req.Header.Set("Authorization", "Bearer "+apiKey)
+		}
 		res, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
 		if err != nil {
-			return nil, fmt.Errorf("could not reach OpenRouter: %w", err)
+			return nil, fmt.Errorf("could not reach %s: %w", hosted.name, err)
 		}
 		defer res.Body.Close()
 		if res.StatusCode < 200 || res.StatusCode >= 300 {
-			return nil, fmt.Errorf("OpenRouter returned %s", res.Status)
+			return nil, fmt.Errorf("%s returned %s", hosted.name, res.Status)
 		}
 		var payload struct {
 			Data []struct {
-				ID string `json:"id"`
+				ID   string `json:"id"`
+				Type string `json:"type"`
+				Cost struct {
+					Text struct {
+						Input struct {
+							Price *float64 `json:"price"`
+						} `json:"input"`
+					} `json:"text"`
+				} `json:"cost"`
 			} `json:"data"`
 		}
 		if err := json.NewDecoder(res.Body).Decode(&payload); err != nil {
@@ -159,6 +188,13 @@ func (p *Plugin) ListModels(ctx context.Context, userID, provider, endpoint, api
 		}
 		models := make([]string, 0, len(payload.Data))
 		for _, model := range payload.Data {
+			if provider != openRouterProvider && model.Type != "" && model.Type != "chat" {
+				continue
+			}
+			// Console's free chat models are restricted to the OpenCode client.
+			if price := model.Cost.Text.Input.Price; provider == openCodeProvider && price != nil && *price == 0 {
+				continue
+			}
 			if model.ID != "" {
 				models = append(models, model.ID)
 			}
@@ -224,15 +260,25 @@ func (p *Plugin) GetConfig(userID string) (ConfigResult, error) {
 	if workspaces == nil {
 		workspaces = []string{}
 	}
-	key, err := p.db.GetEncryptedSecret("ai_auto_tags_openrouter_key:" + userID)
-	if err != nil {
-		return ConfigResult{}, err
+	savedKeys := make(map[string]bool)
+	for provider := range hostedProviders {
+		key, err := p.db.GetEncryptedSecret(secretName(provider, userID))
+		if err != nil {
+			return ConfigResult{}, err
+		}
+		savedKeys[provider] = len(key) > 0
 	}
 	provider := c.Provider
 	if provider == "" {
 		provider = ollamaProvider
 	}
-	return ConfigResult{Provider: provider, Endpoint: endpoint, HasEndpoint: endpoint != "", HasAPIKey: len(key) > 0, Model: c.Model, AutoEnabled: c.AutoEnabled, RecheckOnChange: c.RecheckOnChange, PollIntervalSeconds: valueOr(c.PollIntervalSeconds, defaultPollIntervalSeconds), MaxTags: valueOr(c.MaxTags, defaultMaxTags), Workspaces: workspaces}, nil
+	return ConfigResult{
+		Provider: provider, Endpoint: endpoint, HasEndpoint: endpoint != "",
+		HasAPIKey: savedKeys[provider], SavedKeys: savedKeys,
+		Model: c.Model, AutoEnabled: c.AutoEnabled, RecheckOnChange: c.RecheckOnChange,
+		PollIntervalSeconds: valueOr(c.PollIntervalSeconds, defaultPollIntervalSeconds),
+		MaxTags:             valueOr(c.MaxTags, defaultMaxTags), Workspaces: workspaces,
+	}, nil
 }
 func valueOr(v, d int) int {
 	if v > 0 {
@@ -244,7 +290,9 @@ func (p *Plugin) SetConfig(userID, provider, endpoint, apiKey, model string, aut
 	if provider == "" {
 		provider = ollamaProvider
 	}
-	if provider != ollamaProvider && provider != openRouterProvider {
+	apiKey = strings.TrimSpace(apiKey)
+	hosted, isHosted := hostedProviders[provider]
+	if provider != ollamaProvider && !isHosted {
 		return errors.New("unsupported AI provider")
 	}
 	if provider == ollamaProvider {
@@ -256,16 +304,16 @@ func (p *Plugin) SetConfig(userID, provider, endpoint, apiKey, model string, aut
 			return errors.New("endpoint must be a complete http(s) URL")
 		}
 	} else if apiKey == "" {
-		key, err := p.openRouterKey(userID)
+		key, err := p.providerKey(userID, provider)
 		if err != nil {
 			return err
 		}
 		if key == "" {
-			return errors.New("OpenRouter API key is required")
+			return fmt.Errorf("%s API key is required", hosted.name)
 		}
 	}
 	if strings.TrimSpace(model) == "" {
-		return errors.New("Ollama model is required")
+		return errors.New("a model is required")
 	}
 	if interval < minPollIntervalSeconds {
 		return fmt.Errorf("schedule interval must be at least %d seconds", minPollIntervalSeconds)
@@ -277,12 +325,12 @@ func (p *Plugin) SetConfig(userID, provider, endpoint, apiKey, model string, aut
 	if e != nil {
 		return e
 	}
-	if provider == openRouterProvider && apiKey != "" {
+	if isHosted && apiKey != "" {
 		keyEnc, err := cryptoutil.Encrypt(p.encKey, []byte(apiKey))
 		if err != nil {
 			return err
 		}
-		if err = p.db.SetEncryptedSecret("ai_auto_tags_openrouter_key:"+userID, keyEnc); err != nil {
+		if err = p.db.SetEncryptedSecret(secretName(provider, userID), keyEnc); err != nil {
 			return err
 		}
 	}
@@ -290,8 +338,8 @@ func (p *Plugin) SetConfig(userID, provider, endpoint, apiKey, model string, aut
 	return p.db.UpsertAITagsConfig(db.AITagsConfig{UserID: userID, Provider: provider, EndpointEnc: enc, Model: strings.TrimSpace(model), AutoEnabled: auto, RecheckOnChange: recheck, PollIntervalSeconds: interval, MaxTags: maxTags, Workspaces: string(encodedWorkspaces)})
 }
 
-func (p *Plugin) openRouterKey(userID string) (string, error) {
-	enc, err := p.db.GetEncryptedSecret("ai_auto_tags_openrouter_key:" + userID)
+func (p *Plugin) providerKey(userID, provider string) (string, error) {
+	enc, err := p.db.GetEncryptedSecret(secretName(provider, userID))
 	if err != nil || len(enc) == 0 {
 		return "", err
 	}
@@ -324,7 +372,7 @@ func (p *Plugin) TagNow(ctx context.Context, userID, path string) error {
 		return errors.New("configure an AI provider and model first")
 	}
 	if !workspaceAllowed(*c, path) {
-		return errors.New("this document is outside your Ollama Auto Tags workspace scope")
+		return errors.New("this document is outside your AI Auto Tags workspace scope")
 	}
 	return p.tagFile(ctx, *c, path, true)
 }
@@ -377,13 +425,13 @@ func (p *Plugin) tagFile(ctx context.Context, c db.AITagsConfig, path string, fo
 		return e
 	}
 	apiKey := ""
-	if provider == openRouterProvider {
-		apiKey, e = p.openRouterKey(c.UserID)
+	if hosted, ok := hostedProviders[provider]; ok {
+		apiKey, e = p.providerKey(c.UserID, provider)
 		if e != nil {
 			return e
 		}
 		if apiKey == "" {
-			return errors.New("OpenRouter API key is not configured")
+			return fmt.Errorf("%s API key is not configured", hosted.name)
 		}
 	}
 	content := markdownBody(f.Content)
@@ -574,16 +622,21 @@ func generate(ctx context.Context, provider, endpoint, apiKey, model, document s
 	prompt := fmt.Sprintf("Return JSON only: an object with a `tags` array containing at most %d concise lowercase topical tags for this Markdown document. Reuse an exact item from Candidate existing tags only when it is central to this document. Do not output every candidate. Create a new tag only when no candidate accurately describes that concept. Do not include # or explanations. Candidate existing tags: %s\nDocument:\n%s", max, vocabulary, document[:min(len(document), 3500)])
 	schema := map[string]interface{}{"type": "object", "properties": map[string]interface{}{"tags": map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}}}, "required": []string{"tags"}}
 	payload := map[string]interface{}{"model": model, "messages": []map[string]string{{"role": "user", "content": prompt}}}
-	url := strings.TrimRight(endpoint, "/") + "/api/chat"
-	if provider == openRouterProvider {
-		url = "https://openrouter.ai/api/v1/chat/completions"
+	hosted, isHosted := hostedProviders[provider]
+	url := hosted.chatURL
+	if isHosted {
 		payload["response_format"] = map[string]string{"type": "json_object"}
-		payload["temperature"] = 0.1
-	} else {
+		if provider == openRouterProvider {
+			payload["temperature"] = 0.1
+		}
+	} else if provider == ollamaProvider {
+		url = strings.TrimRight(endpoint, "/") + "/api/chat"
 		payload["stream"] = false
 		payload["keep_alive"] = "10m"
 		payload["format"] = schema
 		payload["options"] = map[string]interface{}{"temperature": 0.1}
+	} else {
+		return nil, errors.New("unsupported AI provider")
 	}
 	body, _ := json.Marshal(payload)
 	req, e := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
@@ -591,8 +644,13 @@ func generate(ctx context.Context, provider, endpoint, apiKey, model, document s
 		return nil, e
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if provider == openRouterProvider {
+	if isHosted {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+	if provider == openCodeProvider || provider == openCodeGoProvider {
+		req.Header.Set("User-Agent", "BlockForgeMD/1.0 (AI Auto Tags)")
+		// Each classification is a separate, single-turn session.
+		req.Header.Set("X-OpenCode-Session", rand.Text())
 	}
 	client := &http.Client{Timeout: 2 * time.Minute}
 	res, e := client.Do(req)
@@ -617,7 +675,7 @@ func generate(ctx context.Context, provider, endpoint, apiKey, model, document s
 		return nil, e
 	}
 	contentReply := reply.Message.Content
-	if provider == openRouterProvider && len(reply.Choices) > 0 {
+	if isHosted && len(reply.Choices) > 0 {
 		contentReply = reply.Choices[0].Message.Content
 	}
 	tags, e := decodeTags(contentReply)

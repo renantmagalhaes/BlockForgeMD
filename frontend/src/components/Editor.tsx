@@ -10586,7 +10586,7 @@ export const Editor: React.FC<
               <button
                 onClick={() => void runAutoTags()}
                 disabled={taggingDocument || isSaving}
-                title="Generate contextual tags with Ollama"
+                title="Generate contextual tags with your configured AI provider"
                 className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-violet-500/30 text-violet-300 hover:bg-violet-500/15 disabled:opacity-50 text-xs font-semibold transition"
               >
                 {taggingDocument ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}

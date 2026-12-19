@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Puzzle, Calendar, CheckCircle2, XCircle, Loader2, ChevronLeft, Copy, RefreshCw, BookOpen, AlertTriangle, Tags } from 'lucide-react'
 
 // Setup guide for the Google Calendar plugin (creating a Google OAuth Client,
@@ -95,7 +95,7 @@ export default function PluginsSettings() {
             <p className="text-[11px] text-slate-500">2-way sync between page due dates and your Google Calendar.</p>
           </button>
         )}
-        {aiAutoTags && <button onClick={() => setView('ai-auto-tags')} className="text-left bg-slate-900/50 hover:bg-slate-900 border border-slate-800 hover:border-violet-500/40 rounded-xl p-4 space-y-2 transition cursor-pointer"><div className="flex items-center gap-2"><Tags size={16} className="text-violet-400" /><span className="text-sm font-semibold text-slate-100">{aiAutoTags.name}</span></div><p className="text-[11px] text-slate-500">Use Ollama or OpenRouter to add and refresh contextual page tags.</p></button>}
+        {aiAutoTags && <button onClick={() => setView('ai-auto-tags')} className="text-left bg-slate-900/50 hover:bg-slate-900 border border-slate-800 hover:border-violet-500/40 rounded-xl p-4 space-y-2 transition cursor-pointer"><div className="flex items-center gap-2"><Tags size={16} className="text-violet-400" /><span className="text-sm font-semibold text-slate-100">{aiAutoTags.name}</span></div><p className="text-[11px] text-slate-500">Use Ollama, OpenRouter, or OpenCode to add and refresh contextual page tags.</p></button>}
 
         {comingSoon.map(p => (
           <div
@@ -121,16 +121,202 @@ export default function PluginsSettings() {
   )
 }
 
-type AITagsConfig = { provider: 'ollama' | 'openrouter'; endpoint: string; apiKey: string; hasApiKey?: boolean; model: string; autoEnabled: boolean; recheckOnChange: boolean; pollIntervalSeconds: number; maxTags: number; workspaces: string[] }
+const aiProviders = {
+  ollama: 'Ollama',
+  openrouter: 'OpenRouter',
+  opencode: 'OpenCode',
+  'opencode-go': 'OpenCode Go',
+}
+type AIProvider = keyof typeof aiProviders
+type AITagsConfig = {
+  provider: AIProvider
+  endpoint: string
+  apiKey: string
+  model: string
+  autoEnabled: boolean
+  recheckOnChange: boolean
+  pollIntervalSeconds: number
+  maxTags: number
+  workspaces: string[]
+}
+
+const aiInput = 'mt-1 w-full bg-slate-950 border border-slate-700 rounded px-2 py-1.5 text-xs'
+const aiTagsBase = '/api/plugins/ai-auto-tags'
+
 function AITagsDetail({ onBack }: { onBack: () => void }) {
-  const [c,setC]=useState<AITagsConfig>({provider:'ollama',endpoint:'http://10.0.10.11:11434',apiKey:'',model:'',autoEnabled:false,recheckOnChange:true,pollIntervalSeconds:900,maxTags:5,workspaces:[]}); const [msg,setMsg]=useState(''); const [saving,setSaving]=useState(false)
-  const [models,setModels]=useState<string[]>([]); const [loadingModels,setLoadingModels]=useState(false)
-  const [allWorkspaces,setAllWorkspaces]=useState<string[]>([]); const [restrictWorkspaces,setRestrictWorkspaces]=useState(false)
-  useEffect(()=>{fetch('/api/plugins/ai-auto-tags/config',{credentials:'include'}).then(r=>r.json()).then(d=>{const next={...c,...d,provider:d.provider??'ollama'} as AITagsConfig; setC(next); setRestrictWorkspaces((d.workspaces??[]).length>0); if (next.provider==='openrouter' ? next.hasApiKey : next.endpoint) void loadModels(next.provider,next.endpoint,next.model)}).catch(()=>{}); fetch('/api/workspaces',{credentials:'include'}).then(r=>r.json()).then(d=>setAllWorkspaces(d.workspaces??[])).catch(()=>{})},[])
-  async function loadModels(provider=c.provider, endpoint=c.endpoint, savedModel=c.model) { setLoadingModels(true); setMsg(''); try { const r=await fetch(`/api/plugins/ai-auto-tags/models?provider=${provider}&endpoint=${encodeURIComponent(endpoint)}`,{credentials:'include',headers:provider==='openrouter'&&c.apiKey?{'X-OpenRouter-Key':c.apiKey}:{}}); if(!r.ok) { setMsg(await r.text()); return }; const d=await r.json(); setModels(d.models??[]); if (!savedModel && d.models?.length) setC(x=>({...x,model:d.models[0]})); if (!d.models?.length) setMsg(`${provider === 'ollama' ? 'Ollama is reachable' : 'OpenRouter is reachable'} but has no available models.`) } finally { setLoadingModels(false) } }
-  async function save(next=c){setSaving(true);setMsg(''); try {const r=await fetch('/api/plugins/ai-auto-tags/config',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify(next)});setMsg(r.ok?'Saved. These settings are personal to your account.':await r.text())} finally {setSaving(false)}}
-  function updateCheckbox(next: AITagsConfig) { setC(next); void save(next) }
-  return <div className="space-y-5 animate-in fade-in duration-150 min-w-0"><button onClick={onBack} className="flex items-center gap-1 text-xs text-slate-400 hover:text-slate-100"><ChevronLeft size={14}/> Plugins</button><div><h4 className="font-bold text-sm text-slate-100">AI Auto Tags</h4><p className="text-xs text-slate-500 mt-1 break-words">Personal to your signed-in account — nothing configured here is shared with other users.</p></div><div className="space-y-3 bg-slate-900/50 border border-slate-800 rounded-xl p-4"><label className="block text-xs text-slate-300">AI provider<select value={c.provider} onChange={e=>{const provider=e.target.value as AITagsConfig['provider']; setC({...c,provider,model:''});setModels([]);setMsg('')}} className="mt-1 w-full bg-slate-950 border border-slate-700 rounded px-2 py-1.5 text-xs"><option value="ollama">Ollama</option><option value="openrouter">OpenRouter</option></select></label>{c.provider==='ollama'?<label className="block text-xs text-slate-300">Ollama endpoint<input value={c.endpoint} onChange={e=>setC({...c,endpoint:e.target.value})} className="mt-1 w-full bg-slate-950 border border-slate-700 rounded px-2 py-1.5 text-xs" placeholder="http://host:11434"/></label>:<label className="block text-xs text-slate-300">OpenRouter API key<input type="password" value={c.apiKey} onChange={e=>setC({...c,apiKey:e.target.value})} className="mt-1 w-full bg-slate-950 border border-slate-700 rounded px-2 py-1.5 text-xs" placeholder={c.hasApiKey?'Saved key (enter a new one to replace it)':'sk-or-...'}/></label>}<div className="flex items-end gap-2"><label className="block min-w-0 flex-1 text-xs text-slate-300">Model search<input list="ai-auto-tag-models" value={c.model} onChange={e=>setC({...c,model:e.target.value})} className="mt-1 w-full bg-slate-950 border border-slate-700 rounded px-2 py-1.5 text-xs" placeholder="Search or choose a model…"/><datalist id="ai-auto-tag-models">{models.map(m=><option key={m} value={m}/>)}</datalist></label><button onClick={()=>loadModels()} disabled={loadingModels||(c.provider==='ollama'?!c.endpoint:(!c.apiKey&&!c.hasApiKey))} className="shrink-0 px-3 py-1.5 border border-slate-700 hover:border-violet-500 rounded text-xs">{loadingModels?'Checking…':'Fetch models'}</button></div><div className="grid grid-cols-2 gap-3"><label className="text-xs text-slate-300">Schedule (minutes)<input type="number" min="1" value={Math.round(c.pollIntervalSeconds/60)} onChange={e=>setC({...c,pollIntervalSeconds:Number(e.target.value)*60})} className="mt-1 w-full bg-slate-950 border border-slate-700 rounded px-2 py-1.5 text-xs"/></label><label className="text-xs text-slate-300">Max plugin tags<input type="number" min="1" max="20" value={c.maxTags} onChange={e=>setC({...c,maxTags:Number(e.target.value)})} className="mt-1 w-full bg-slate-950 border border-slate-700 rounded px-2 py-1.5 text-xs"/></label></div><label className="flex gap-2 text-xs text-slate-300"><input type="checkbox" checked={c.autoEnabled} onChange={e=>updateCheckbox({...c,autoEnabled:e.target.checked})}/> Automatically tag all documents on schedule</label><label className="flex gap-2 text-xs text-slate-300"><input type="checkbox" checked={c.recheckOnChange} onChange={e=>updateCheckbox({...c,recheckOnChange:e.target.checked})}/> Recheck changed documents</label><label className="flex gap-2 text-xs text-slate-300"><input type="checkbox" checked={restrictWorkspaces} onChange={e=>{setRestrictWorkspaces(e.target.checked);updateCheckbox({...c,workspaces:e.target.checked?c.workspaces:[]})}}/> Limit to selected workspaces</label>{restrictWorkspaces&&<div className="ml-5 space-y-1">{allWorkspaces.map(w=><label key={w} className="flex gap-2 text-xs text-slate-400"><input type="checkbox" checked={c.workspaces.includes(w)} onChange={e=>updateCheckbox({...c,workspaces:e.target.checked?[...c.workspaces,w]:c.workspaces.filter(x=>x!==w)})}/>{w}</label>)}</div>}<button disabled={saving} onClick={()=>save()} className="px-3 py-1.5 bg-violet-600 hover:bg-violet-500 disabled:opacity-50 rounded text-xs font-semibold">{saving?'Saving…':'Save settings'}</button>{msg&&<p className="text-xs text-slate-400 break-words">{msg}</p>}</div></div>
+  const [c, setC] = useState<AITagsConfig>({
+    provider: 'ollama', endpoint: '', apiKey: '', model: '', autoEnabled: false,
+    recheckOnChange: true, pollIntervalSeconds: 900, maxTags: 5, workspaces: [],
+  })
+  const [savedKeys, setSavedKeys] = useState<Partial<Record<AIProvider, boolean>>>({})
+  const [msg, setMsg] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [models, setModels] = useState<string[]>([])
+  const [loadingModels, setLoadingModels] = useState(false)
+  const modelRequest = useRef<AbortController | null>(null)
+  const [allWorkspaces, setAllWorkspaces] = useState<string[]>([])
+  const [restrictWorkspaces, setRestrictWorkspaces] = useState(false)
+  const isOpenCode = c.provider === 'opencode' || c.provider === 'opencode-go'
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const signal = controller.signal
+    fetch(`${aiTagsBase}/config`, { signal })
+      .then(async r => {
+        if (!r.ok) throw new Error(await r.text())
+        const { hasApiKey, savedKeys, ...config } = await r.json()
+        const next: AITagsConfig = { ...config, provider: config.provider ?? 'ollama', apiKey: '' }
+        setC(next)
+        setSavedKeys(savedKeys ?? { [next.provider]: hasApiKey })
+        setRestrictWorkspaces(next.workspaces.length > 0)
+        if (next.provider === 'ollama' ? next.endpoint : hasApiKey) void loadModels(next)
+      })
+      .catch(() => { if (!signal.aborted) setMsg('Could not load AI Auto Tags settings.') })
+    fetch('/api/workspaces', { signal })
+      .then(r => r.json()).then(d => setAllWorkspaces(d.workspaces ?? [])).catch(() => {})
+    return () => {
+      controller.abort()
+      modelRequest.current?.abort()
+    }
+  }, [])
+
+  async function loadModels({ provider, endpoint, apiKey }: AITagsConfig) {
+    modelRequest.current?.abort()
+    const controller = new AbortController()
+    modelRequest.current = controller
+    setLoadingModels(true)
+    setMsg('')
+    try {
+      const query = new URLSearchParams({ provider })
+      if (provider === 'ollama') query.set('endpoint', endpoint)
+      const r = await fetch(`${aiTagsBase}/models?${query}`, {
+        signal: controller.signal,
+        headers: provider === 'openrouter' && apiKey ? { 'X-OpenRouter-Key': apiKey.trim() } : {},
+      })
+      if (!r.ok) throw new Error(await r.text())
+      const { models = [] } = await r.json()
+      if (controller.signal.aborted) return
+      setModels(models)
+      if (!models.length) setMsg(`${aiProviders[provider]} has no available models.`)
+      // OpenCode's public catalogs do not indicate which models the key can use.
+      if (models.length && (provider === 'ollama' || provider === 'openrouter')) {
+        setC(prev => prev.model ? prev : { ...prev, model: models[0] })
+      }
+    } catch (e) {
+      if (!controller.signal.aborted) setMsg(e instanceof Error ? e.message : 'Could not load models.')
+    } finally {
+      if (!controller.signal.aborted) setLoadingModels(false)
+    }
+  }
+
+  function changeProvider(provider: AIProvider) {
+    modelRequest.current?.abort()
+    setLoadingModels(false)
+    setModels([])
+    setMsg('')
+    setC({ ...c, provider, apiKey: '', model: '' })
+  }
+
+  async function save(next: AITagsConfig) {
+    setSaving(true)
+    setMsg('')
+    try {
+      const r = await fetch(`${aiTagsBase}/config`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(next),
+      })
+      if (!r.ok) throw new Error(await r.text())
+      if (next.provider !== 'ollama') {
+        setSavedKeys(prev => ({ ...prev, [next.provider]: true }))
+        setC(prev => prev.provider === next.provider && prev.apiKey === next.apiKey ? { ...prev, apiKey: '' } : prev)
+      }
+      setMsg('Saved. These settings are personal to your account.')
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : 'Could not save settings.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  function updateCheckbox(next: AITagsConfig) {
+    setC(next)
+    void save(next)
+  }
+
+  const canFetch = isOpenCode || (c.provider === 'ollama' ? c.endpoint : c.apiKey || savedKeys[c.provider])
+
+  return (
+    <div className="space-y-5 animate-in fade-in duration-150 min-w-0">
+      <button onClick={onBack} className="flex items-center gap-1 text-xs text-slate-400 hover:text-slate-100"><ChevronLeft size={14} /> Plugins</button>
+      <div>
+        <h4 className="font-bold text-sm text-slate-100">AI Auto Tags</h4>
+        <p className="text-xs text-slate-500 mt-1 break-words">These settings apply to your account only.</p>
+      </div>
+      <div className="space-y-3 bg-slate-900/50 border border-slate-800 rounded-xl p-4">
+        <label className="block text-xs text-slate-300">AI provider
+          <select value={c.provider} onChange={e => changeProvider(e.target.value as AIProvider)} className={aiInput}>
+            {Object.entries(aiProviders).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+          </select>
+        </label>
+        {c.provider === 'ollama' ? (
+          <label className="block text-xs text-slate-300">Ollama endpoint
+            <input value={c.endpoint} onChange={e => setC({ ...c, endpoint: e.target.value })} className={aiInput} placeholder="http://host:11434" />
+          </label>
+        ) : (
+          <label className="block text-xs text-slate-300">{aiProviders[c.provider]} API key
+            <input type="password" autoComplete="off" value={c.apiKey} onChange={e => setC({ ...c, apiKey: e.target.value })}
+              className={aiInput} placeholder={savedKeys[c.provider] ? 'Saved key (enter a new one to replace it)' : isOpenCode ? 'oc_sk_…' : 'sk-or-…'} />
+          </label>
+        )}
+        {isOpenCode && (
+          <p className="text-[11px] text-slate-400">
+            {c.provider === 'opencode-go' ? 'Uses your Go subscription.' : 'Uses OpenCode Console credits.'}
+            {' '}Tagging sends a document excerpt and candidate tags to OpenCode. Choose a model available to your account.
+          </p>
+        )}
+        <div className="flex items-end gap-2">
+          <label className="block min-w-0 flex-1 text-xs text-slate-300">Model search
+            <input list="ai-auto-tag-models" value={c.model} onChange={e => setC({ ...c, model: e.target.value })} className={aiInput} placeholder="Search or choose a model…" />
+            <datalist id="ai-auto-tag-models">{models.map(m => <option key={m} value={m} />)}</datalist>
+          </label>
+          <button onClick={() => void loadModels(c)} disabled={loadingModels || !canFetch} className="shrink-0 px-3 py-1.5 border border-slate-700 hover:border-violet-500 rounded text-xs">{loadingModels ? 'Checking…' : 'Fetch models'}</button>
+        </div>
+        {isOpenCode && models.length > 0 && <p className="text-[11px] text-slate-400">{models.length} chat models available in the public catalog.</p>}
+        <div className="grid grid-cols-2 gap-3">
+          <label className="text-xs text-slate-300">Schedule (minutes)
+            <input type="number" min="1" value={Math.round(c.pollIntervalSeconds / 60)} onChange={e => setC({ ...c, pollIntervalSeconds: Number(e.target.value) * 60 })} className={aiInput} />
+          </label>
+          <label className="text-xs text-slate-300">Max plugin tags
+            <input type="number" min="1" max="20" value={c.maxTags} onChange={e => setC({ ...c, maxTags: Number(e.target.value) })} className={aiInput} />
+          </label>
+        </div>
+        <label className="flex gap-2 text-xs text-slate-300">
+          <input type="checkbox" checked={c.autoEnabled} onChange={e => updateCheckbox({ ...c, autoEnabled: e.target.checked })} />
+          Automatically tag all documents on schedule
+        </label>
+        <label className="flex gap-2 text-xs text-slate-300">
+          <input type="checkbox" checked={c.recheckOnChange} onChange={e => updateCheckbox({ ...c, recheckOnChange: e.target.checked })} />
+          Recheck changed documents
+        </label>
+        <label className="flex gap-2 text-xs text-slate-300">
+          <input type="checkbox" checked={restrictWorkspaces} onChange={e => {
+            setRestrictWorkspaces(e.target.checked)
+            updateCheckbox({ ...c, workspaces: e.target.checked ? c.workspaces : [] })
+          }} />
+          Limit to selected workspaces
+        </label>
+        {restrictWorkspaces && <div className="ml-5 space-y-1">
+          {allWorkspaces.map(w => <label key={w} className="flex gap-2 text-xs text-slate-400">
+            <input type="checkbox" checked={c.workspaces.includes(w)} onChange={e => updateCheckbox({
+              ...c, workspaces: e.target.checked ? [...c.workspaces, w] : c.workspaces.filter(x => x !== w),
+            })} />{w}
+          </label>)}
+        </div>}
+        <button disabled={saving} onClick={() => void save(c)} className="px-3 py-1.5 bg-violet-600 hover:bg-violet-500 disabled:opacity-50 rounded text-xs font-semibold">{saving ? 'Saving…' : 'Save settings'}</button>
+        {msg && <p role="status" className="text-xs text-slate-400 break-words">{msg}</p>}
+      </div>
+    </div>
+  )
 }
 
 // ─── GoogleCalendarDetail ────────────────────────────────────────────────────
