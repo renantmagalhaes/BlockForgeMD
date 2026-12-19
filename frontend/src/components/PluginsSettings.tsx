@@ -1,10 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
-import { Puzzle, Calendar, CheckCircle2, XCircle, Loader2, ChevronLeft, Copy, RefreshCw, BookOpen, AlertTriangle, Tags } from 'lucide-react'
+import { IntegrationSettings } from './IntegrationSettings'
+import { Cpu, KeyRound, Plug, Sparkles, Puzzle, Calendar, CheckCircle2, XCircle, Loader2, ChevronLeft, Copy, RefreshCw, BookOpen, AlertTriangle, Tags } from 'lucide-react'
 
 // Setup guide for the Google Calendar plugin (creating a Google OAuth Client,
 // the "unverified app" warning, how sync works) — lives in the repo so it's
 // versioned alongside the code that implements it.
 const GOOGLE_CALENDAR_DOCS_URL = 'https://github.com/renantmagalhaes/BlockForgeMD/blob/main/docs/plugins/google-calendar.md'
+
+const pluginCards = [
+  { id: 'ai-assistant', name: 'AI Assistant', icon: Sparkles, description: 'Ask about appointments, tasks and pages in the current workspace.' },
+  { id: 'llm-providers', name: 'LLM Providers', icon: Cpu, description: 'Choose a language model for the assistant.' },
+  { id: 'mcp-servers', name: 'MCP Servers', icon: Plug, description: 'Connect external tools to the assistant.' },
+  { id: 'mcp-access', name: 'MCP Access', icon: KeyRound, description: 'Give external clients access to selected workspace tools.' },
+]
 
 type PluginMeta = {
   id: string
@@ -52,12 +60,9 @@ function relativeTime(iso?: string): string {
 }
 
 // ─── PluginsSettings ─────────────────────────────────────────────────────────
-// Settings > Plugins: a store-style grid of integrations. Google Calendar is
-// the first real plugin (2-way due-date sync); MCP Servers/LLM Providers are
-// coming-soon placeholders establishing the same store framing for later.
-export default function PluginsSettings() {
+export default function PluginsSettings({ onAsk }: { onAsk: () => void }) {
   const [plugins, setPlugins] = useState<PluginMeta[]>([])
-  const [view, setView] = useState<'grid' | 'google-calendar' | 'ai-auto-tags'>('grid')
+  const [view, setView] = useState('grid')
 
   useEffect(() => {
     fetch('/api/plugins', { credentials: 'include' })
@@ -71,6 +76,9 @@ export default function PluginsSettings() {
   }
   if (view === 'ai-auto-tags') return <AITagsDetail onBack={() => setView('grid')} />
 
+  const card = pluginCards.find(item => item.id === view)
+  if (card) return <IntegrationSettings card={card} onBack={() => setView('grid')} onAsk={onAsk} />
+
   const googleCalendar = plugins.find(p => p.id === 'google-calendar')
   const aiAutoTags = plugins.find(p => p.id === 'ai-auto-tags')
   const comingSoon = plugins.filter(p => p.status === 'coming_soon')
@@ -82,7 +90,7 @@ export default function PluginsSettings() {
         Connect external tools, calendars, and AI providers directly into your workspace.
       </p>
 
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         {googleCalendar && (
           <button
             onClick={() => setView('google-calendar')}
@@ -97,6 +105,19 @@ export default function PluginsSettings() {
         )}
         {aiAutoTags && <button onClick={() => setView('ai-auto-tags')} className="text-left bg-slate-900/50 hover:bg-slate-900 border border-slate-800 hover:border-violet-500/40 rounded-xl p-4 space-y-2 transition cursor-pointer"><div className="flex items-center gap-2"><Tags size={16} className="text-violet-400" /><span className="text-sm font-semibold text-slate-100">{aiAutoTags.name}</span></div><p className="text-[11px] text-slate-500">Use Ollama, OpenRouter, or OpenCode to add and refresh contextual page tags.</p></button>}
 
+        {pluginCards.map(({ id, icon: Icon, description }) => {
+          const plugin = plugins.find(p => p.id === id && p.status === 'available')
+          return plugin && (
+            <button key={id} onClick={() => setView(id)}
+              className="text-left bg-slate-900/50 hover:bg-slate-900 border border-slate-800 hover:border-violet-500/40 rounded-xl p-4 space-y-2 transition cursor-pointer">
+              <div className="flex items-center gap-2">
+                <Icon size={16} className="text-violet-400" />
+                <span className="text-sm font-semibold text-slate-100">{plugin.name}</span>
+              </div>
+              <p className="text-[11px] text-slate-500">{description}</p>
+            </button>
+          )
+        })}
         {comingSoon.map(p => (
           <div
             key={p.id}

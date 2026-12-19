@@ -138,15 +138,32 @@ func newTestServer(t *testing.T) (*Server, string) {
 	t.Cleanup(func() { w.Close() })
 
 	var encKey [32]byte
-	return NewServer(tempDir, database, w, encKey), tempDir
+	server := NewServer(tempDir, database, w, encKey)
+	t.Cleanup(server.StopPlugins)
+	return server, tempDir
+}
+
+func testSessionCookie(t *testing.T, s *Server) *http.Cookie {
+	t.Helper()
+	user, err := s.db.CreateUser("test-session", "disabled")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := s.db.CreateSession(user.ID, time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &http.Cookie{Name: "bf_session", Value: token}
 }
 
 func TestFolderCollapseUpdatesOnlyTheTargetFolder(t *testing.T) {
 	s, _ := newTestServer(t)
 
+	cookie := testSessionCookie(t, s)
 	setCollapse := func(body string) {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodPost, "/api/folder-collapse", strings.NewReader(body))
+		req.AddCookie(cookie)
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
 		s.ServeHTTP(rec, req)
@@ -159,6 +176,7 @@ func TestFolderCollapseUpdatesOnlyTheTargetFolder(t *testing.T) {
 	setCollapse(`{"path":"Default/Documents/Archive.md","collapsed":true}`)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/folder-collapse", nil)
+	req.AddCookie(cookie)
 	rec := httptest.NewRecorder()
 	s.ServeHTTP(rec, req)
 	var response struct {

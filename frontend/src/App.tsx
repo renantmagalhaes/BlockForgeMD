@@ -54,6 +54,7 @@ import MindMap from './components/MindMap'
 import TrashPanel from './components/TrashPanel'
 import { GraphView } from './components/GraphView'
 import LoginScreen from './components/LoginScreen'
+import AssistantDialog from './components/AssistantDialog'
 import PluginsSettings from './components/PluginsSettings'
 import { useIsMobile } from './lib/useIsMobile'
 import { DialogHost, alertDialog, confirmDialog } from './lib/dialog'
@@ -1514,6 +1515,7 @@ const App: React.FC = () => {
   const [authStatus, setAuthStatus] = useState<'loading' | 'bootstrap' | 'unauthenticated' | 'authenticated'>('loading')
   const [currentUser, setCurrentUser] = useState<{ id: string; username: string } | null>(null)
   const [adminModalOpen, setAdminModalOpen] = useState(false)
+  const [assistantOpen, setAssistantOpen] = useState(false)
   const [settingsTab, setSettingsTab] = useState<'general' | 'appearance' | 'editor' | 'history' | 'about' | 'users' | 'access' | 'plugins'>('general')
   const settingsScrollRef = useRef<HTMLDivElement>(null)
   const [settingsScrollable, setSettingsScrollable] = useState(false)
@@ -3034,6 +3036,14 @@ const App: React.FC = () => {
         />
       )}
 
+      {assistantOpen && <AssistantDialog
+        key={activeWorkspace}
+        workspace={activeWorkspace}
+        onClose={() => setAssistantOpen(false)}
+        onOpenPage={path => { setAssistantOpen(false); void fetchFileContent(path) }}
+        onSettings={() => { setAssistantOpen(false); setSettingsTab('plugins'); setAdminModalOpen(true) }}
+      />}
+
       {/* ── Sidebar ──────────────────────────────────────────────────────── */}
       {/* Mobile: fixed off-canvas drawer, hidden by default, slides in over content.
           Desktop (md+): back to a normal, always-visible flex column. */}
@@ -3065,6 +3075,14 @@ const App: React.FC = () => {
             className="w-9 h-9 flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-slate-800/60 transition cursor-pointer"
           >
             <Search size={16} />
+          </button>
+          <button
+            onClick={() => { setMobileDrawerOpen(false); setAssistantOpen(true) }}
+            title="AI Assistant"
+            onMouseEnter={showTooltip('AI Assistant')} onMouseLeave={hideTooltip}
+            className="w-9 h-9 flex items-center justify-center rounded-lg text-slate-300 hover:text-violet-400 hover:bg-slate-800/60 transition cursor-pointer"
+          >
+            <Sparkles size={16} />
           </button>
 
           <div className="w-8 border-t border-slate-700/60 my-1 shrink-0" />
@@ -5078,7 +5096,7 @@ const App: React.FC = () => {
                   )}
 
                   {settingsTab === 'plugins' && (
-                    <PluginsSettings />
+                    <PluginsSettings onAsk={() => { setAdminModalOpen(false); setMobileDrawerOpen(false); setAssistantOpen(true) }} />
                   )}
                   </div>
 

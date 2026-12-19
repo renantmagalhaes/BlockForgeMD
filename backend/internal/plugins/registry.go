@@ -59,6 +59,9 @@ func (r *Registry) StopAll() {
 // a file save or SSE broadcast.
 func (r *Registry) NotifyFileChanged(relPath string) {
 	for _, p := range r.plugins {
+		if _, ok := p.(onDemand); ok {
+			continue
+		}
 		p := p
 		go func() {
 			defer func() {
@@ -89,4 +92,17 @@ func (r *Registry) Get(id string) (Plugin, bool) {
 		}
 	}
 	return nil, false
+}
+
+// onDemand implements the lifecycle for integrations that run only during
+// HTTP requests and have no worker or file-change subscriptions.
+type onDemand struct{ meta Meta }
+
+func (p onDemand) Meta() Meta                { return p.meta }
+func (onDemand) Start(context.Context) error { return nil }
+func (onDemand) Stop() error                 { return nil }
+func (onDemand) OnFileChanged(string)        {}
+func (r *Registry) RegisterOnDemand(m Meta) {
+	m.Status = "available"
+	r.Register(onDemand{m})
 }

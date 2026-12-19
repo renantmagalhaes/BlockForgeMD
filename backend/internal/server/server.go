@@ -39,6 +39,7 @@ type Server struct {
 	folderCollapseMu sync.Mutex
 	router           *chi.Mux
 	plugins          *plugins.Registry
+	encKey           [32]byte
 }
 
 func NewServer(rootPath string, database *db.DB, w *watcher.Watcher, encKey [32]byte) *Server {
@@ -49,12 +50,18 @@ func NewServer(rootPath string, database *db.DB, w *watcher.Watcher, encKey [32]
 		clients:  make(map[chan string]bool),
 		router:   chi.NewRouter(),
 		plugins:  plugins.NewRegistry(),
+		encKey:   encKey,
 	}
 
 	s.plugins.Register(googlecalendar.New(database, s, encKey))
 	s.plugins.Register(aitags.New(database, s, encKey))
-	s.plugins.RegisterComingSoon(plugins.Meta{ID: "mcp-servers", Name: "MCP Servers", Category: "mcp"})
-	s.plugins.RegisterComingSoon(plugins.Meta{ID: "llm-providers", Name: "LLM Providers", Category: "llm"})
+	s.plugins.RegisterOnDemand(plugins.Meta{ID: "mcp-servers", Name: "MCP Servers", Category: "mcp"})
+	s.plugins.RegisterOnDemand(plugins.Meta{ID: "llm-providers", Name: "LLM Providers", Category: "llm"})
+	s.plugins.RegisterOnDemand(plugins.Meta{ID: "ai-assistant", Name: "AI Assistant", Category: "llm"})
+	s.plugins.RegisterOnDemand(plugins.Meta{ID: "mcp-access", Name: "MCP Access", Category: "mcp"})
+	if err := s.initMCP(); err != nil {
+		log.Printf("MCP initialization: %v", err)
+	}
 	if err := s.plugins.StartAll(context.Background()); err != nil {
 		log.Printf("plugins: failed to start: %v", err)
 	}
@@ -159,6 +166,8 @@ func (s *Server) setupRoutes() {
 		r.Post("/keys", s.handleCreateAPIKey)
 		r.Delete("/keys/{id}", s.handleDeleteAPIKey)
 
+		s.registerAssistantRoutes(r)
+		s.registerMCPRoutes(r)
 		r.Get("/plugins", s.handleListPlugins)
 		r.Get("/plugins/google-calendar/config", s.handleGCalGetConfig)
 		r.Post("/plugins/google-calendar/config", s.handleGCalSetConfig)
@@ -178,6 +187,7 @@ func (s *Server) setupRoutes() {
 	// Google's OAuth redirect lands here with the bare browser (no session
 	// cookie context useful to us), so this can't sit behind requireAuth like
 	// the rest of /api — the signed `state` param is what authenticates it.
+	s.router.Handle("/api/mcp", http.HandlerFunc(s.handleMCP))
 	s.router.Get("/api/plugins/google-calendar/oauth/callback", s.handleGCalOAuthCallback)
 
 	// API reference docs page

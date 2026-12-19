@@ -14,13 +14,10 @@ Google Calendar also routes sync **per page**, not just per user: a due-dated pa
 
 - **[Google Calendar](google-calendar.md)** — 2-way sync between any page's due date and events on your Google Calendar.
 - **[AI Auto Tags](ai-auto-tags.md)** — contextual Markdown tags generated through Ollama, OpenRouter, OpenCode, or OpenCode Go.
-
-## Coming soon
-
-- **MCP Servers** — connect Model Context Protocol servers.
-- **LLM Providers** — bring your own LLM provider.
-
-Each plugin gets its own setup guide in this folder as it ships.
+- **[AI Assistant](assistant.md)** — ask about tasks, appointments, tags and pages. Common questions run without a model.
+- **[LLM Providers](assistant.md#llm-providers)** — choose a hosted model or Ollama for more complex questions and optional summaries.
+- **[MCP Servers](assistant.md#mcp-servers)** — discover and approve external tools.
+- **[MCP Access](assistant.md#mcp-access)** — connect external clients to selected workspace tools.
 
 ## Building a new plugin
 
