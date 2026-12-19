@@ -2672,7 +2672,11 @@ const App: React.FC = () => {
       setCreateModal({ isOpen: false, type: null })
       setCreateNameInput('')
       fetchFiles()
-      fetchFileContent(finalPath) // also follows the new item into its sidebar section
+      if (type === 'folder') {
+        revealInSidebar(finalPath)
+      } else {
+        fetchFileContent(finalPath)
+      }
     } catch (e) {
       console.error('Error creating file', e)
       alertDialog('Failed to create item.')

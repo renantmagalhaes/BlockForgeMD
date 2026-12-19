@@ -305,6 +305,7 @@ const ColorPalette: React.FC<{
         {COLOR_PALETTE.map(c => (
           <button
             key={c}
+            aria-label={c}
             onClick={() => onSelect(c)}
             className="w-5 h-5 rounded-full hover:scale-110 transition cursor-pointer"
             style={{
@@ -371,7 +372,12 @@ const BoardSettingsModal: React.FC<{
   const [editColor, setEditColor]   = useState('')
   const [newName, setNewName]       = useState('')
   const [newColor, setNewColor]     = useState('#8b5cf6')
-  const [colorPicker, setColorPicker] = useState<{ key: string; x: number; y: number } | null>(null)
+  const [tagsOpen, setTagsOpen] = useState(false)
+  const [tagSearch, setTagSearch] = useState('')
+  const tagQuery = tagSearch.trim().toLowerCase()
+  const matchingTags = tagQuery ? allBoardTags.filter(tag => tag.toLowerCase().includes(tagQuery)) : allBoardTags
+  type PickerTarget = 'new' | 'edit' | { tag: string }
+  const [colorPicker, setColorPicker] = useState<{ target: PickerTarget; trigger: HTMLElement; style: React.CSSProperties } | null>(null)
   const [daysAheadInput, setDaysAheadInput] = useState(dueDateAutoUpdateDaysAhead || '')
 
   const saveDaysAhead = (value: string) => {
@@ -399,7 +405,13 @@ const BoardSettingsModal: React.FC<{
   useEffect(() => {
     const id = requestAnimationFrame(checkScroll)
     return () => cancelAnimationFrame(id)
-  }, [priorities.length, allBoardTags.length, columns?.length])
+  }, [priorities.length, matchingTags.length, columns?.length, tagsOpen])
+
+  useEffect(() => {
+    // Tag colors is the last section. Reveal its controls when expanded.
+    const el = scrollRef.current
+    if (tagsOpen && el) el.scrollTop = el.scrollHeight
+  }, [tagsOpen])
 
   const startEdit = (idx: number) => {
     setEditingIdx(idx)
@@ -407,17 +419,22 @@ const BoardSettingsModal: React.FC<{
     setEditColor(priorities[idx].color)
   }
 
-  const openPicker = (key: string, e: React.MouseEvent) => {
+  const openPicker = (target: PickerTarget, e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation()
-    const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
-    setColorPicker(colorPicker?.key === key ? null : { key, x: r.right + 6, y: r.top })
+    const trigger = e.currentTarget
+    const r = trigger.getBoundingClientRect()
+    const style = {
+      left: Math.max(8, Math.min(r.left, window.innerWidth - 176 - 8)),
+      ...(r.top > window.innerHeight / 2 ? { bottom: window.innerHeight - r.top + 6 } : { top: r.bottom + 6 }),
+    }
+    setColorPicker(colorPicker?.trigger === trigger ? null : { target, trigger, style })
   }
 
   const handlePickerSelect = (color: string) => {
     if (!colorPicker) return
-    if (colorPicker.key === 'new') { setNewColor(color) }
-    else if (colorPicker.key === 'edit') { setEditColor(color) }
-    else { onSetTagColor(colorPicker.key, color) }
+    if (colorPicker.target === 'new') { setNewColor(color) }
+    else if (colorPicker.target === 'edit') { setEditColor(color) }
+    else { onSetTagColor(colorPicker.target.tag, color) }
     setColorPicker(null)
   }
 
@@ -425,7 +442,8 @@ const BoardSettingsModal: React.FC<{
     <div data-card-detail-panel="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm no-print" onClick={onClose} onContextMenu={e => e.preventDefault()}>
       <div
         className="bf-kanban-modal bf-board-settings-modal rounded-2xl w-full max-w-md mx-4 overflow-hidden"
-        onClick={e => e.stopPropagation()}
+        onClick={e => { e.stopPropagation(); setColorPicker(null) }}
+        onScrollCapture={() => setColorPicker(null)}
       >
         <div className="flex justify-between items-center px-5 py-4 bf-kanban-modal-header">
           <h2 className="bf-kanban-modal-title font-semibold text-sm">Board Settings</h2>
@@ -602,25 +620,49 @@ const BoardSettingsModal: React.FC<{
 
           {/* Tag colors */}
           {allBoardTags.length > 0 && (
-            <div>
-              <h3 className="text-[10px] font-bold bf-kanban-section-label uppercase tracking-widest mb-3">Tag Colors</h3>
-              <p className="text-[11px] bf-kanban-hint mb-3">Click a tag to change its color.</p>
-              <div className="flex flex-wrap gap-2">
-                {allBoardTags.map(tag => {
-                  const tc = tagColors[tag] || '#8b5cf6'
-                  return (
-                    <button
-                      key={tag}
-                      onClick={e => openPicker(tag, e)}
-                      className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] rounded-lg border font-medium cursor-pointer hover:opacity-80 transition"
-                      style={{ background: tc + '18', borderColor: tc + '44', color: tc }}
-                    >
-                      <Palette size={9} />
-                      {tag}
-                    </button>
-                  )
-                })}
-              </div>
+            <div className="rounded-xl border border-[var(--border-1)]">
+              <h3>
+                <button
+                  aria-expanded={tagsOpen}
+                  onClick={() => { setTagsOpen(!tagsOpen); setTagSearch('') }}
+                  className="flex items-center gap-2 w-full p-3 rounded-xl bf-kanban-popover-item cursor-pointer"
+                >
+                  <Palette size={15} />
+                  <span className="text-xs font-semibold">Tag Colors</span>
+                  <span className="text-[11px] bf-kanban-hint tabular-nums">{allBoardTags.length}</span>
+                  <ChevronDown size={14} className={`ml-auto transition-transform ${tagsOpen ? 'rotate-180' : ''}`} />
+                </button>
+              </h3>
+              {tagsOpen && (
+                <div className="px-3 pb-3">
+                  <p className="text-[11px] bf-kanban-hint mb-2">Select a tag to change its color across this workspace.</p>
+                  <div className="relative mb-2">
+                    <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 bf-kanban-hint pointer-events-none" />
+                    <input
+                      type="search"
+                      aria-label="Search tags"
+                      placeholder="Search tags…"
+                      value={tagSearch}
+                      onChange={e => setTagSearch(e.target.value)}
+                      className="w-full bf-kanban-input rounded-lg pl-8 pr-2 py-2 text-xs"
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 max-h-44 overflow-y-auto">
+                    {matchingTags.map(tag => (
+                      <button
+                        key={tag}
+                        title={tag}
+                        onClick={e => openPicker({ tag }, e)}
+                        className="flex items-center gap-2 max-w-full px-2.5 py-2 text-xs rounded-lg border border-[var(--border-1)] bf-kanban-popover-item cursor-pointer"
+                      >
+                        <span className="size-3 rounded-full shrink-0" style={{ background: tagColors[tag] || '#8b5cf6' }} />
+                        <span className="truncate">{tag}</span>
+                      </button>
+                    ))}
+                    {matchingTags.length === 0 && <p className="text-xs bf-kanban-hint py-2">No matching tags</p>}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -634,9 +676,9 @@ const BoardSettingsModal: React.FC<{
 
       {colorPicker && (
         <ColorPalette
-          selected={colorPicker.key === 'new' ? newColor : colorPicker.key === 'edit' ? editColor : tagColors[colorPicker.key]}
+          selected={colorPicker.target === 'new' ? newColor : colorPicker.target === 'edit' ? editColor : tagColors[colorPicker.target.tag]}
           onSelect={handlePickerSelect}
-          style={{ top: colorPicker.y, left: colorPicker.x }}
+          style={colorPicker.style}
         />
       )}
     </div>

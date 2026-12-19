@@ -7986,10 +7986,13 @@ export const Editor: React.FC<
   useEffect(() => {
     if (!editor) return;
     const editorEl = editor.view.dom;
-    const onContextMenu = (
-      e: Event
-    ) => {
-      const me = e as MouseEvent;
+    const onContextMenu = (me: PointerEvent) => {
+      // Keep native selection and paste on touch-first devices, even when
+      // a browser reports a long press as a mouse event.
+      if (
+        me.pointerType === "touch" ||
+        window.matchMedia("(pointer: coarse)").matches
+      ) return;
       me.preventDefault();
       const coords =
         editor.view.posAtCoords({
