@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react'
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Calendar, User, Plus, Trash2, Edit3, X, Check,
@@ -6,6 +6,7 @@ import {
   Tag, ChevronDown, Search, ChevronsLeft, Copy, ArrowRight, GripVertical, ListChecks, Layers, Pencil,
   ChevronsDown,
 } from 'lucide-react'
+import { useTagNavigation } from '../lib/useTagNavigation'
 import { Editor } from './Editor'
 import { DragDropContext, Droppable, Draggable, type DropResult } from '@hello-pangea/dnd'
 import { motion, AnimatePresence } from 'framer-motion'
@@ -186,6 +187,23 @@ function parseJSON<T>(v: string | undefined, fallback: T): T {
   catch { return fallback }
 }
 
+// Focus real buttons so Enter and Space keep their native activation behavior.
+function navigatePriorities(e: React.KeyboardEvent<HTMLDivElement>) {
+  if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return
+  const buttons = Array.from(e.currentTarget.querySelectorAll('button'))
+  if (!buttons.length) return
+  e.preventDefault()
+  e.stopPropagation()
+  const current = buttons.indexOf(e.target as HTMLButtonElement)
+  const forward = e.key === 'ArrowDown' || e.key === 'ArrowRight'
+  const next = forward ? current + 1 : current <= 0 ? buttons.length - 1 : current - 1
+  buttons[next % buttons.length].focus()
+}
+
+function focusPriorityMenu(menu: HTMLDivElement | null) {
+  if (menu) (menu.querySelector<HTMLElement>('[aria-pressed="true"]') ?? menu).focus({ preventScroll: true })
+}
+
 // ─── TagInput ─────────────────────────────────────────────────────────────────
 const TagInput: React.FC<{
   value: string
@@ -199,11 +217,12 @@ const TagInput: React.FC<{
   const wrapperRef = useRef<HTMLDivElement>(null)
   const dropdownRef = useRef<HTMLDivElement>(null)
   const [dropdownPos, setDropdownPos] = useState<{ top: number; left: number } | null>(null)
-  useEffect(() => { ref.current?.focus() }, [])
+  useLayoutEffect(() => { ref.current?.focus() }, [])
 
   const filtered = value
     ? suggestions.filter(s => s.toLowerCase().includes(value.toLowerCase()) && s !== value)
     : suggestions
+  const navigation = useTagNavigation(filtered, value, !!dropdownPos, onSubmit)
 
   // Portaled + position:fixed (computed from the input's real screen
   // position) instead of position:absolute in-place: this input lives
@@ -211,7 +230,7 @@ const TagInput: React.FC<{
   // gets silently clipped by that column's own overflow the moment the
   // card is anywhere near the bottom of the visible list, cutting off
   // most of the suggestion list instead of showing it in full.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (filtered.length > 0 && wrapperRef.current) {
       const r = wrapperRef.current.getBoundingClientRect()
       setDropdownPos({ top: r.bottom + 2, left: r.left })
@@ -239,9 +258,13 @@ const TagInput: React.FC<{
     <div ref={wrapperRef} className="relative" onClick={e => e.stopPropagation()}>
       <input
         ref={ref}
+        {...navigation.input}
+        aria-label="Add tag"
         value={value}
         onChange={e => onChange(e.target.value)}
         onKeyDown={e => {
+          navigation.navigate(e)
+          if (e.defaultPrevented || e.nativeEvent.isComposing) return
           if (e.key === 'Enter' && value.trim()) { e.preventDefault(); onSubmit(value.trim()) }
           if (e.key === 'Escape') { e.preventDefault(); onCancel() }
         }}
@@ -251,15 +274,17 @@ const TagInput: React.FC<{
       {filtered.length > 0 && dropdownPos && createPortal(
         <div
           ref={dropdownRef}
+          {...navigation.list}
           className="fixed bf-kanban-popover rounded-lg py-1 z-[9999] min-w-[110px] max-h-40 overflow-y-auto no-scrollbar"
           style={{ top: dropdownPos.top, left: dropdownPos.left }}
           onClick={e => e.stopPropagation()}
         >
-          {filtered.map(s => {
+          {filtered.map((s, index) => {
             const tc = tagColors?.[s] || '#8b5cf6'
             return (
               <button
                 key={s}
+                {...navigation.option(index)}
                 onMouseDown={e => { e.preventDefault(); onSubmit(s) }}
                 className="flex w-full px-2 py-1 text-left cursor-pointer bf-kanban-popover-item"
               >
@@ -712,7 +737,6 @@ const KanbanFilterBar: React.FC<{
   const [tagSearch, setTagSearch] = useState('')
   const [assigneeDropOpen, setAssigneeDropOpen] = useState(false)
   const tagDropRef = useRef<HTMLDivElement>(null)
-  const tagSearchRef = useRef<HTMLInputElement>(null)
   const assigneeDropRef = useRef<HTMLDivElement>(null)
   const dueDateRef = useRef<HTMLInputElement>(null)
   const dueDateToRef = useRef<HTMLInputElement>(null)
@@ -738,6 +762,7 @@ const KanbanFilterBar: React.FC<{
     const query = tagSearch.trim().toLowerCase()
     return query ? allTags.filter(tag => tag.toLowerCase().includes(query)) : allTags
   }, [allTags, tagSearch])
+  const tagNav = useTagNavigation(matchingTags, tagSearch, tagDropOpen, onTagToggle)
 
   useEffect(() => {
     if (!tagDropOpen) { setTagDropPos(null); setTagSearch(''); return }
@@ -745,7 +770,6 @@ const KanbanFilterBar: React.FC<{
       const r = tagDropRef.current.getBoundingClientRect()
       setTagDropPos({ top: r.bottom + 6, left: r.left })
     }
-    requestAnimationFrame(() => tagSearchRef.current?.focus())
     const handler = (e: MouseEvent) => {
       if (tagDropRef.current && !tagDropRef.current.contains(e.target as Node))
         setTagDropOpen(false)
@@ -790,7 +814,7 @@ const KanbanFilterBar: React.FC<{
 
       {/* Priority pills */}
       {priorities.length > 0 && (
-        <div className="flex items-center gap-1.5 flex-wrap">
+        <div onKeyDown={navigatePriorities} className="flex items-center gap-1.5 flex-wrap">
           <span className="text-[10px] bf-kanban-section-label font-semibold uppercase tracking-wider shrink-0 select-none">
             Priority
           </span>
@@ -799,6 +823,7 @@ const KanbanFilterBar: React.FC<{
             return (
               <button
                 key={p.name}
+                aria-pressed={on}
                 onClick={() => onPriorityToggle(p.name)}
                 className="px-2 py-0.5 text-[10px] font-bold uppercase rounded-md tracking-wider border transition-all duration-150 cursor-pointer"
                 style={
@@ -839,7 +864,7 @@ const KanbanFilterBar: React.FC<{
 
           {tagDropOpen && tagDropPos && createPortal(
             <div
-              className="fixed bf-kanban-popover rounded-xl py-1.5 z-[9999] min-w-[170px] max-h-52 overflow-y-auto no-scrollbar"
+              className="fixed bf-kanban-popover rounded-xl py-1.5 z-[9999] min-w-[170px] max-h-52 overflow-y-auto no-scrollbar scroll-pt-10"
               style={{ top: tagDropPos.top, left: tagDropPos.left }}
               onMouseDown={e => e.stopPropagation()}
             >
@@ -847,11 +872,18 @@ const KanbanFilterBar: React.FC<{
                 <div className="flex items-center gap-1.5 rounded-md border border-[var(--border-2)] px-2 py-1">
                   <Search size={11} className="shrink-0 opacity-60" />
                   <input
-                    ref={tagSearchRef}
+                    autoFocus
+                    {...tagNav.input}
                     type="text"
                     value={tagSearch}
                     onChange={e => setTagSearch(e.target.value)}
-                    onKeyDown={e => { if (e.key === 'Escape') setTagDropOpen(false) }}
+                    onKeyDown={e => {
+                      tagNav.navigate(e)
+                      if (e.key === 'Escape') {
+                        setTagDropOpen(false)
+                        tagDropRef.current?.querySelector('button')?.focus()
+                      }
+                    }}
                     placeholder="Find tags…"
                     aria-label="Find tags"
                     className="min-w-0 flex-1 bg-transparent text-[11px] outline-none placeholder:opacity-40"
@@ -863,33 +895,37 @@ const KanbanFilterBar: React.FC<{
                   )}
                 </div>
               </div>
-              {matchingTags.map(tag => {
-                const tc = tagColors[tag] || '#8b5cf6'
-                const checked = filterTags.includes(tag)
-                return (
-                  <button
-                    key={tag}
-                    onClick={() => onTagToggle(tag)}
-                    className="flex items-center gap-2.5 w-full px-3 py-1.5 text-left cursor-pointer bf-kanban-popover-item transition-colors duration-100"
-                  >
-                    <span
-                      className="w-3.5 h-3.5 rounded shrink-0 border flex items-center justify-center transition-all duration-150"
-                      style={checked
-                        ? { background: tc, borderColor: tc }
-                        : { background: 'transparent', borderColor: 'var(--border-2)' }
-                      }
+              <div {...tagNav.list} aria-multiselectable="true">
+                {matchingTags.map((tag, index) => {
+                  const tc = tagColors[tag] || '#8b5cf6'
+                  const checked = filterTags.includes(tag)
+                  return (
+                    <button
+                      key={tag}
+                      {...tagNav.option(index)}
+                      aria-selected={checked}
+                      onClick={() => onTagToggle(tag)}
+                      className="flex items-center gap-2.5 w-full px-3 py-1.5 text-left cursor-pointer bf-kanban-popover-item transition-colors duration-100"
                     >
-                      {checked && <Check size={8} color="white" strokeWidth={3} />}
-                    </span>
-                    <span
-                      className="px-1.5 py-0.5 text-[10px] rounded-md border font-medium"
-                      style={{ background: tc + '18', borderColor: tc + '44', color: tc }}
-                    >
-                      {tag}
-                    </span>
-                  </button>
-                )
-              })}
+                      <span
+                        className="w-3.5 h-3.5 rounded shrink-0 border flex items-center justify-center transition-all duration-150"
+                        style={checked
+                          ? { background: tc, borderColor: tc }
+                          : { background: 'transparent', borderColor: 'var(--border-2)' }
+                        }
+                      >
+                        {checked && <Check size={8} color="white" strokeWidth={3} />}
+                      </span>
+                      <span
+                        className="px-1.5 py-0.5 text-[10px] rounded-md border font-medium"
+                        style={{ background: tc + '18', borderColor: tc + '44', color: tc }}
+                      >
+                        {tag}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
               {matchingTags.length === 0 && (
                 <p className="px-3 py-2 text-[11px] bf-kanban-hint">No matching tags</p>
               )}
@@ -1229,10 +1265,11 @@ const CardContextMenu: React.FC<{
         {/* Set priority */}
         <Row icon={<Tag size={13} />} label="Set priority" active={sub === 'priority'} expand onClick={() => setSub(sub === 'priority' ? null : 'priority')} />
         {sub === 'priority' && (
-          <div className="mx-2 mb-1 flex flex-col gap-0.5">
+          <div tabIndex={-1} ref={focusPriorityMenu} onKeyDown={navigatePriorities} className="mx-2 mb-1 flex flex-col gap-0.5">
             {priorities.map(p => (
               <button
                 key={p.name}
+                aria-pressed={currentPriority?.toLowerCase() === p.name.toLowerCase()}
                 onClick={() => { onSetPriority(p.name); onClose() }}
                 className="flex items-center gap-2 w-full px-2.5 py-1.5 text-left text-[11px] rounded-lg bf-kanban-popover-item transition cursor-pointer"
               >
@@ -1771,7 +1808,7 @@ const Kanban: React.FC<KanbanProps> = ({
   const [cardCtxMenu, setCardCtxMenu] = useState<{ x: number; y: number; task: FileRecord; col: string } | null>(null)
 
   // Priority picker: which card + where to position
-  const [priorityPicker, setPriorityPicker] = useState<{ path: string; x: number; y: number } | null>(null)
+  const [priorityPicker, setPriorityPicker] = useState<{ path: string; x: number; y: number; trigger: HTMLButtonElement } | null>(null)
   // Column color picker
   const [colColorPicker, setColColorPicker] = useState<{ col: string; x: number; y: number } | null>(null)
   // Tag inline editor
@@ -2148,8 +2185,8 @@ const Kanban: React.FC<KanbanProps> = ({
 
   // ── Priority ops ──────────────────────────────────────────────────────────
   const handleSetCardPriority = async (path: string, name: string) => {
-    await onUpdateTaskFrontMatter?.(path, { priority: name })
     setPriorityPicker(null)
+    await onUpdateTaskFrontMatter?.(path, { priority: name })
   }
 
   const handleSavePriority = async (idx: number, name: string, color: string) => {
@@ -2770,13 +2807,14 @@ const Kanban: React.FC<KanbanProps> = ({
                           {/* Priority — clickable */}
                           {isCardFieldVisible('priority') && (
                           <button
+                            aria-expanded={priorityPicker?.path === task.path}
                             onClick={e => {
                               e.stopPropagation()
                               const r = e.currentTarget.getBoundingClientRect()
                               setPriorityPicker(
                                 priorityPicker?.path === task.path
                                   ? null
-                                  : { path: task.path, x: r.left, y: r.bottom + 4 }
+                                  : { path: task.path, x: r.left, y: r.bottom + 4, trigger: e.currentTarget }
                               )
                             }}
                             className={`px-2 py-0.5 text-[10px] font-bold uppercase rounded-md tracking-wider border transition hover:opacity-90 cursor-pointer${priority?.toLowerCase() === 'urgent' && !isCompleted ? ' bf-kanban-priority-urgent' : ''}`}
@@ -2853,7 +2891,7 @@ const Kanban: React.FC<KanbanProps> = ({
                             <button
                               onClick={e => { e.stopPropagation(); setTagEditorCard(task.path) }}
                               className={`px-1.5 py-0.5 text-[10px] rounded-md border border-dashed transition cursor-pointer bf-kanban-tag-btn ${
-                                tags.length === 0 ? 'opacity-0 group-hover:opacity-100' : ''
+                                tags.length === 0 ? 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100' : ''
                               }`}
                             >
                               + tag
@@ -3015,6 +3053,21 @@ const Kanban: React.FC<KanbanProps> = ({
       {/* ── Fixed-position popovers ── */}
       {priorityPicker && (
         <div
+          key={priorityPicker.path}
+          tabIndex={-1}
+          ref={focusPriorityMenu}
+          onKeyDown={e => {
+            if (e.key === 'Escape') {
+              e.stopPropagation()
+              setPriorityPicker(null)
+              priorityPicker.trigger.focus()
+            } else navigatePriorities(e)
+          }}
+          onBlur={e => {
+            if (e.relatedTarget && e.relatedTarget !== priorityPicker.trigger && !e.currentTarget.contains(e.relatedTarget)) {
+              setPriorityPicker(null)
+            }
+          }}
           data-card-detail-panel="true"
           className="no-print fixed z-[9999] bf-kanban-popover rounded-xl py-1.5 min-w-[160px]"
           style={{ top: priorityPicker.y, left: priorityPicker.x }}
@@ -3027,8 +3080,12 @@ const Kanban: React.FC<KanbanProps> = ({
             return (
               <button
                 key={p.name}
-                onClick={() => handleSetCardPriority(priorityPicker.path, p.name)}
-                className="flex items-center gap-2 w-full px-3 py-1.5 bf-kanban-popover-item text-left text-xs transition cursor-pointer"
+                aria-pressed={isCurrent}
+                onClick={() => {
+                  handleSetCardPriority(priorityPicker.path, p.name)
+                  priorityPicker.trigger.focus()
+                }}
+                className="flex items-center gap-2 w-full px-3 py-1.5 bf-kanban-popover-item text-left text-xs transition cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-400"
               >
                 <span className="w-2 h-2 rounded-full shrink-0" style={{ background: p.color }} />
                 <span className="bf-kanban-modal-text">{p.name}</span>

@@ -11,6 +11,7 @@ import {
   confirmDialog,
   promptDialog
 } from "../lib/dialog";
+import { useTagNavigation } from "../lib/useTagNavigation";
 import { useIsMobile } from "../lib/useIsMobile";
 import EmojiPicker, {
   Theme
@@ -5488,6 +5489,7 @@ export const Editor: React.FC<
   ] = useState(false);
 
   // Tag manager input state
+  const [priorityDraft, setPriorityDraft] = useState<string | null>(null);
   const [newTagInput, setNewTagInput] =
     useState("");
   const [
@@ -9846,6 +9848,8 @@ export const Editor: React.FC<
           !getTagsArray().includes(t)
       );
 
+  const tagNav = useTagNavigation(tagSuggestions, newTagInput, tagAutocompleteOpen, handleAddTag);
+
   // Portaled + position:fixed (computed from the tag field's real screen
   // position), same fix as Kanban's TagInput: a plain absolute dropdown here
   // can end up stacked behind other UI (the properties panel sits above a
@@ -11406,24 +11410,29 @@ export const Editor: React.FC<
                             Priority
                           </span>
                           <select
-                            value={
-                              frontMatter.priority ||
-                              ""
-                            }
-                            onChange={(
-                              e
-                            ) =>
-                              onUpdateFrontMatter(
-                                {
-                                  priority:
-                                    e
-                                      .target
-                                      .value ||
-                                    null
-                                }
-                              )
-                            }
-                            className="flex-1 bg-slate-900/50 hover:bg-slate-800 border border-slate-800 text-slate-300 rounded px-2.5 py-1 outline-none transition cursor-pointer"
+                            aria-label="Priority"
+                            value={priorityDraft ?? frontMatter.priority ?? ""}
+                            onBlur={() => setPriorityDraft(null)}
+                            onKeyDown={e => {
+                              if (e.altKey || e.ctrlKey || e.metaKey) return;
+                              const select = e.currentTarget;
+                              if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                                e.preventDefault();
+                                const step = e.key === "ArrowDown" ? 1 : -1;
+                                const index = (select.selectedIndex + step + select.length) % select.length;
+                                setPriorityDraft(select.options[index].value);
+                              } else if (priorityDraft !== null && (e.key === "Enter" || e.key === "Escape")) {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                if (e.key === "Enter") onUpdateFrontMatter({ priority: priorityDraft || null });
+                                setPriorityDraft(null);
+                              }
+                            }}
+                            onChange={e => {
+                              setPriorityDraft(null);
+                              onUpdateFrontMatter({ priority: e.target.value || null });
+                            }}
+                            className="flex-1 bg-slate-900/50 hover:bg-slate-800 border border-slate-800 text-slate-300 rounded px-2.5 py-1 outline-none focus-visible:ring-2 focus-visible:ring-violet-400 transition cursor-pointer"
                           >
                             <option value="">
                               No
@@ -11955,40 +11964,25 @@ export const Editor: React.FC<
                             <input
                               type="text"
                               placeholder="Add tag..."
-                              value={
-                                newTagInput
-                              }
-                              onChange={(
-                                e
-                              ) => {
-                                setNewTagInput(
-                                  e
-                                    .target
-                                    .value
-                                );
-                                setTagAutocompleteOpen(
-                                  true
-                                );
+                              aria-label="Add tag"
+                              {...tagNav.input}
+                              value={newTagInput}
+                              onChange={e => {
+                                setNewTagInput(e.target.value);
+                                setTagAutocompleteOpen(true);
                               }}
-                              onFocus={() =>
-                                setTagAutocompleteOpen(
-                                  true
-                                )
-                              }
-                              onKeyDown={(
-                                e
-                              ) => {
-                                if (
-                                  e.key ===
-                                  "Escape"
-                                ) {
-                                  setTagAutocompleteOpen(
-                                    false
-                                  );
-                                  setNewTagInput(
-                                    ""
-                                  );
+                              onFocus={() => setTagAutocompleteOpen(true)}
+                              onBlur={() => setTagAutocompleteOpen(false)}
+                              onKeyDown={e => {
+                                if (e.key === "Escape" && tagAutocompleteOpen) {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  setTagAutocompleteOpen(false);
+                                  setNewTagInput("");
+                                  return;
                                 }
+                                if (e.key === "ArrowDown" || e.key === "ArrowUp") setTagAutocompleteOpen(true);
+                                tagNav.navigate(e);
                               }}
                               className="bg-slate-900 border border-slate-700 focus:border-violet-500/50 text-[10px] rounded px-2 py-0.5 outline-none text-slate-300 w-20 focus:w-28 transition-all"
                             />
@@ -12009,19 +12003,17 @@ export const Editor: React.FC<
                               createPortal(
                                 <div
                                   ref={tagDropdownRef}
+                                  {...tagNav.list}
+                                  data-card-detail-panel="true"
                                   className="fixed bg-[#1a2236] border border-slate-700 rounded-lg shadow-xl py-1 z-[9999] min-w-[130px] max-h-36 overflow-y-auto no-scrollbar"
                                   style={{ top: tagDropPos.top, left: tagDropPos.left }}
                                 >
-                                  {tagSuggestions.map(
-                                    (
-                                      s
-                                    ) => {
+                                  {tagSuggestions.map((s, index) => {
                                       const tc = tagColors[s] || '#8b5cf6';
                                       return (
                                       <button
-                                        key={
-                                          s
-                                        }
+                                        key={s}
+                                        {...tagNav.option(index)}
                                         type="button"
                                         onMouseDown={(e) => {
                                           e.preventDefault();

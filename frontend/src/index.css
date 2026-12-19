@@ -2137,3 +2137,10 @@ a.bf-slideshow-embed-card:hover { border-color: var(--accent-border); }
   }
 }
 
+
+/* Keyboard highlight is independent of which tag filters are checked. */
+button[data-tag-active] {
+  background-color: var(--bg-hover);
+  outline: 2px solid var(--color-violet-400);
+  outline-offset: -2px;
+}
