@@ -98,6 +98,8 @@ A rich Markdown editor built on [Tiptap](https://tiptap.dev/) with real-time WYS
 - File attachments
 - Word count & estimated reading time
 
+To reuse a screenshot as a document or Kanban card cover, choose **Set as cover** on the image or **From page** in the cover section. Both use the image already in the Markdown. Removing the cover leaves the inline image in place.
+
 ### Views
 
 #### Documents

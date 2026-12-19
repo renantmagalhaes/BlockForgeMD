@@ -26,6 +26,7 @@ import {
 import {
   Node,
   Extension,
+  type EditorEvents,
   InputRule,
   mergeAttributes
 } from "@tiptap/core";
@@ -3863,12 +3864,6 @@ const getCommandIcon = (
   }
 };
 
-// Module-level ref so the image caption component (defined at module level) can
-// trigger the image editor that lives inside the component.
-const _imageClickRef = {
-  current: (_src: string) => {}
-};
-
 // ── TocBlock node ──────────────────────────────────────────────────
 const TocBlockComponent = (
   props: any
@@ -4078,11 +4073,24 @@ const ColumnsNode = Node.create({
 });
 
 // ── ImageWithCaption node ──────────────────────────────────────────
+// Tiptap renders node views through EditorContent's React portals. Keep their
+// actions local to the owning document or Kanban card.
+const ImageActions = React.createContext<{
+  edit: (src: string) => void;
+  cover?: string;
+  setCover?: (src: string) => void;
+} | null>(null);
+
+const isCoverSource = (src: unknown): src is string =>
+  typeof src === "string" && /^(?:\/|https?:\/\/)/i.test(src);
+
 const ImageCaptionComponent = (
   props: any
 ) => {
   const { src, alt, title, width } =
     props.node.attrs;
+  const actions = React.useContext(ImageActions);
+  const isCover = actions?.cover === src;
   const figureRef =
     useRef<HTMLElement>(null);
   const isResizingRef = useRef(false);
@@ -4154,11 +4162,25 @@ const ImageCaptionComponent = (
             display: "block"
           }}
           className="rounded-xl border border-slate-800 shadow-lg cursor-pointer"
-          onClick={() =>
-            _imageClickRef.current(src)
-          }
+          onClick={() => actions?.edit(src)}
           draggable={false}
         />
+        {actions?.setCover && isCoverSource(src) && (
+          <button
+            type="button"
+            title={isCover ? "Remove cover" : "Set as cover"}
+            aria-pressed={isCover}
+            onMouseDown={e => e.preventDefault()}
+            onClick={e => {
+              e.stopPropagation();
+              actions.setCover?.(isCover ? "" : src);
+            }}
+            className="no-print absolute top-2 right-2 flex items-center gap-1.5 rounded-lg bg-black/70 px-2.5 py-1.5 text-[11px] font-medium text-white shadow-sm backdrop-blur-sm cursor-pointer transition hover:bg-black/90 [@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+          >
+            {isCover ? <Check size={13} /> : <ImageIcon size={13} />}
+            {isCover ? "Remove cover" : "Set as cover"}
+          </button>
+        )}
         {/* Resize handle */}
         <div
           onMouseDown={onResizeStart}
@@ -5358,9 +5380,10 @@ export const Editor: React.FC<
   // overwrite until the next autosave. This surfaces it instead of hiding it.
   const [remoteConflict, setRemoteConflict] =
     useState(false);
-  const saveTimeoutRef = useRef<
-    any | null
-  >(null);
+  const pendingSaveRef = useRef<{
+    timer: ReturnType<typeof setTimeout>;
+    save: () => Promise<void>;
+  } | null>(null);
   // Serializes autosave cycles: a title change makes executeAutoSave await a
   // rename (save-to-old-path, then move-to-new-path) via onTitleChangeRef —
   // if the user keeps typing, the debounce below can fire a *second*
@@ -5708,6 +5731,8 @@ export const Editor: React.FC<
   ] = useState(false);
 
   // Cover image position control
+  const [pageImages, setPageImages] = useState<string[]>([]);
+  const [showPageImages, setShowPageImages] = useState(false);
   const [
     coverRepositioning,
     setCoverRepositioning
@@ -7664,12 +7689,6 @@ export const Editor: React.FC<
     };
   }, [editor]);
 
-  // Wire image click callback into module-level ref so ImageWithCaption node view can call it
-  useEffect(() => {
-    _imageClickRef.current =
-      setEditingImageSrc;
-  }, []);
-
   // Apply font size via data-fontsize attribute on the editor wrapper (CSS handles the rest)
   const editorWrapperRef =
     useRef<HTMLDivElement>(null);
@@ -7702,7 +7721,7 @@ export const Editor: React.FC<
     };
   }, [editor]);
 
-  // TOC sidebar headings (live)
+  // Collect headings and distinct cover candidates in one pass, in page order.
   useEffect(() => {
     if (!editor) return;
     const update = () => {
@@ -7711,8 +7730,12 @@ export const Editor: React.FC<
         text: string;
         pos: number;
       }[] = [];
+      const images = new Set<string>();
       editor.state.doc.descendants(
         (node: any, pos: number) => {
+          if (node.type.name === "image" && isCoverSource(node.attrs.src)) {
+            images.add(node.attrs.src);
+          }
           if (
             node.type.name === "heading"
           )
@@ -7724,11 +7747,16 @@ export const Editor: React.FC<
         }
       );
       setTocHeadings(hs);
+      setPageImages([...images]);
     };
     update();
-    editor.on("update", update);
+    // Reloading Markdown with emitUpdate: false still changes the document.
+    const onTransaction = ({ transaction }: EditorEvents["transaction"]) => {
+      if (transaction.docChanged) update();
+    };
+    editor.on("transaction", onTransaction);
     return () => {
-      editor.off("update", update);
+      editor.off("transaction", onTransaction);
     };
   }, [editor]);
 
@@ -8229,51 +8257,26 @@ export const Editor: React.FC<
     }
   }, [historyOpen, filePath]);
 
-  // Auto-save debounce trigger
+  // The timer, navigation and cover changes all flush the same pending
+  // edit, once, in order with any save already in flight.
+  const flushPendingSave = useCallback(() => {
+    const pending = pendingSaveRef.current;
+    if (!pending) return;
+    pendingSaveRef.current = null;
+    clearTimeout(pending.timer);
+    saveChainRef.current = saveChainRef.current.then(pending.save);
+  }, []);
+
   const triggerAutoSave = () => {
     setSaveStatus("dirty");
-    if (saveTimeoutRef.current) {
-      clearTimeout(
-        saveTimeoutRef.current
-      );
-    }
-    saveTimeoutRef.current = setTimeout(
-      () => {
-        // The timer has now fired — clear the ref before anything else so the
-        // unmount-flush check below can tell "nothing pending" (already saved)
-        // apart from "a debounced save is still waiting." Without this, the
-        // ref stays truthy forever after the first autosave, so every later
-        // unmount would flush again — resaving to whatever path this file
-        // had, including a path that a rename/move has since made stale.
-        saveTimeoutRef.current = null;
-        // Chain rather than call directly — see saveChainRef comment above.
-        saveChainRef.current = saveChainRef.current.then(
-          executeAutoSave
-        );
-      },
-      autosaveDelayRef.current
-    );
+    if (pendingSaveRef.current) clearTimeout(pendingSaveRef.current.timer);
+    pendingSaveRef.current = {
+      timer: setTimeout(flushPendingSave, autosaveDelayRef.current),
+      save: executeAutoSave
+    };
   };
 
-  // Clear timeout on unmount
-  useEffect(() => {
-    return () => {
-      if (saveTimeoutRef.current) {
-        clearTimeout(
-          saveTimeoutRef.current
-        );
-        // A debounced save was still pending when this page/card was navigated
-        // away from (or closed) — flush it immediately instead of silently
-        // dropping the edit. This instance is remounted per file (keyed by
-        // path), so onSave/executeAutoSave here still target the right file.
-        // Still chained: if a previous autosave's rename is mid-flight, this
-        // flush must wait for it rather than racing it.
-        saveChainRef.current = saveChainRef.current.then(
-          executeAutoSave
-        );
-      }
-    };
-  }, []);
+  useEffect(() => flushPendingSave, [flushPendingSave]);
 
   const executeAutoSave = async () => {
     if (!editor) return;
@@ -8720,10 +8723,7 @@ export const Editor: React.FC<
     if (!onUpdateFrontMatter) return;
     try {
       const data = await uploadFile(file);
-      if (data.url)
-        onUpdateFrontMatter({
-          cover: data.url
-        });
+      if (data.url) await setCover(data.url);
     } catch (e) {
       console.error(
         "Failed to upload cover",
@@ -8762,14 +8762,23 @@ export const Editor: React.FC<
       url
     );
 
-  const setCover = (url: string) =>
-    onUpdateFrontMatter?.({
-      cover: url
-    });
-  const removeCover = () =>
-    onUpdateFrontMatter?.({
-      cover: ""
-    });
+  const setCover = useCallback((url: string) => {
+    setShowPageImages(false);
+    setCoverRepositioning(false);
+    // Persist a just-pasted image before the cover PATCH. Its file-update
+    // notification can otherwise reload the old body while the picker has focus.
+    flushPendingSave();
+    saveChainRef.current = saveChainRef.current
+      .then(() => onUpdateFrontMatter?.({ cover: url }))
+      .catch(() => { alertDialog("Failed to update cover."); });
+    return saveChainRef.current;
+  }, [flushPendingSave, onUpdateFrontMatter]);
+  const removeCover = () => setCover("");
+  const imageActions = React.useMemo(() => ({
+    edit: setEditingImageSrc,
+    cover: frontMatter?.cover,
+    setCover: onUpdateFrontMatter ? setCover : undefined
+  }), [frontMatter?.cover, onUpdateFrontMatter, setCover]);
 
   // Shared helper — pull an image File out of clipboard items, regardless
   // of destination (attachment vs. cover). Clipboard image data (a real
@@ -9970,6 +9979,22 @@ export const Editor: React.FC<
       </div>
     );
   }
+
+  const pageImageToggle = pageImages.length > 0 && (
+    <button
+      type="button"
+      aria-expanded={showPageImages}
+      onClick={() => setShowPageImages(open => !open)}
+      className={`flex items-center gap-1 shrink-0 rounded-md px-2 py-1 text-[11px] font-medium cursor-pointer transition ${
+        frontMatter?.cover
+          ? "bg-black/60 backdrop-blur-sm text-white hover:bg-black/80"
+          : "text-violet-400 hover:bg-violet-500/10"
+      }`}
+    >
+      From page
+      <ChevronDown size={12} className={showPageImages ? "rotate-180" : ""} />
+    </button>
+  );
 
   const filteredList =
     getFilteredCommands();
@@ -12451,25 +12476,18 @@ export const Editor: React.FC<
                   {onUpdateFrontMatter &&
                     !coverRepositioning && (
                       <div className="no-print absolute top-2 right-3 flex gap-1.5 z-10">
+                        {pageImageToggle}
                         <button
-                          onClick={() =>
-                            setCoverRepositioning(
-                              true
-                            )
-                          }
+                          onClick={() => {
+                            setShowPageImages(false);
+                            setCoverRepositioning(true);
+                          }}
                           className="text-[10px] px-2 py-1 bg-black/60 backdrop-blur-sm text-white rounded-md hover:bg-black/80 transition cursor-pointer"
                         >
                           Reposition
                         </button>
                         <button
-                          onClick={() =>
-                            onUpdateFrontMatter?.(
-                              {
-                                cover:
-                                  ""
-                              }
-                            )
-                          }
+                          onClick={removeCover}
                           className="text-[10px] px-2 py-1 bg-black/60 backdrop-blur-sm text-white rounded-md hover:bg-red-600/80 transition cursor-pointer"
                         >
                           Remove
@@ -12481,10 +12499,7 @@ export const Editor: React.FC<
             ) : (
               onUpdateFrontMatter && (
                 <div
-                  className="no-print -mx-4 mb-2 border border-dashed border-slate-700/60 rounded-xl mx-0 flex items-center justify-center gap-3 py-3 text-slate-500 hover:border-slate-500 hover:text-slate-400 transition-colors group/coveradd cursor-pointer"
-                  onClick={() =>
-                    coverInputRef.current?.click()
-                  }
+                  className="no-print mb-2 border border-dashed border-slate-700/60 rounded-xl flex items-center justify-center gap-2 p-2 text-slate-500 hover:border-slate-500 transition-colors"
                   onPaste={(e) => {
                     const items =
                       e.clipboardData
@@ -12499,15 +12514,6 @@ export const Editor: React.FC<
                       e.stopPropagation();
                       uploadCover(file);
                     }
-                  }}
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (
-                      e.key ===
-                        "Enter" ||
-                      e.key === " "
-                    )
-                      coverInputRef.current?.click();
                   }}
                 >
                   <input
@@ -12525,19 +12531,43 @@ export const Editor: React.FC<
                         "";
                     }}
                   />
-                  <ImageIcon
-                    size={13}
-                    className="shrink-0"
-                  />
-                  <span className="text-[11px] font-medium">
+                  <button
+                    type="button"
+                    onClick={() => coverInputRef.current?.click()}
+                    className="flex items-center justify-center gap-2 p-1 text-[11px] font-medium hover:text-slate-400 cursor-pointer"
+                  >
+                    <ImageIcon size={13} className="shrink-0" />
                     + Add cover
-                  </span>
-                  <span className="text-[10px] opacity-60">
-                    — click to upload or
-                    paste an image
-                  </span>
+                    {!pageImageToggle && (
+                      <span className="text-[10px] opacity-60">— click to upload or paste an image</span>
+                    )}
+                  </button>
+                  {pageImageToggle}
                 </div>
               )
+            )}
+            {onUpdateFrontMatter && showPageImages && pageImages.length > 0 && (
+              <div
+                role="group"
+                aria-label="Choose a cover from this page"
+                className={`no-print grid grid-cols-[repeat(auto-fill,minmax(80px,1fr))] gap-2 max-h-48 overflow-y-auto p-1 ${frontMatter?.cover ? "mt-2 mb-10" : ""}`}
+              >
+                {pageImages.map((src, index) => (
+                  <button
+                    key={src}
+                    type="button"
+                    aria-label={`Use image ${index + 1} as cover`}
+                    aria-pressed={src === frontMatter?.cover}
+                    onClick={() => setCover(src)}
+                    className="relative aspect-video rounded-lg overflow-hidden cursor-pointer hover:ring-2 hover:ring-violet-400 aria-pressed:ring-2 aria-pressed:ring-violet-500"
+                  >
+                    <img src={src} alt="" loading="lazy" className="h-full w-full object-cover" />
+                    {src === frontMatter?.cover && (
+                      <Check size={16} className="absolute top-1 right-1 rounded-full bg-violet-600 p-0.5 text-white" />
+                    )}
+                  </button>
+                ))}
+              </div>
             )}
 
             {/* Page icon */}
@@ -12705,9 +12735,9 @@ export const Editor: React.FC<
             }
             className={`flex-1 transition-all duration-300 ${getWidthClass()}`}
           >
-            <EditorContent
-              editor={editor}
-            />
+            <ImageActions.Provider value={imageActions}>
+              <EditorContent editor={editor} />
+            </ImageActions.Provider>
           </div>
         </div>
       </div>
